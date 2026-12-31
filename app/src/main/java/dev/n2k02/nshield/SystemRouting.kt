@@ -2,6 +2,9 @@ package dev.n2k02.nshield
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
@@ -96,6 +99,43 @@ class SystemRouting(private val context:Context) {
             if(uid !in 10000..19999 || uid==Process.myUid()||
                 pm.getPackagesForUid(uid)?.toSet()!=setOf(pkg))null else uid
         }.toSet()
+    }
+    /** Initial app-count distribution, weighted by Android's advertised link
+     * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
+    @Synchronized fun applyAutomatic(excluded:Set<String>):String {
+        if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."
+        if(pending)return "Restore the previous system preference first."
+        if(ShieldState.status.value!="Stopped")return "Stop NShield VPN before starting."
+        if(!NativeCore.available)return "Native planner unavailable."
+        return try{
+            val cm=context.getSystemService(ConnectivityManager::class.java)
+            val active=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
+            if(active==null || !active.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return "Connect to validated Wi-Fi first, with no system VPN active."
+            val cell=cm.allNetworks.mapNotNull{cm.getNetworkCapabilities(it)}
+                .filter{it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
+                .maxOfOrNull{it.linkDownstreamBandwidthKbps}?:0
+            val pm=context.packageManager
+            val packages=pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
+                .map{it.activityInfo.packageName}.distinct().filter{it !in excluded&&it!=context.packageName}
+            val byUid=packages.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
+            if(byUid.size<2)return "At least two eligible non-excluded apps are needed."
+            val before=read()
+            val existing=UidPreference.parse(before)?:return "Existing policy could not be safely parsed."
+            val fixed=existing.intersect(byUid.keys)
+            if(fixed.size==byUid.size)return "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
+            val ids=NativeCore.distribute(byUid.keys.toIntArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
+                ?.toSet()?:return "Native planner failed."
+            if(ids.isEmpty())return "Existing preferences already meet the initial app-count target. No change made."
+            if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return "Planner did not produce a safe two-link split."
+            val selected=ids.map{byUid.getValue(it)}.toSet()
+            // Verify the external policy did not change while building the plan.
+            if(read()!=before)return "System preference changed externally; retry."
+            val result=apply(selected,excluded)
+            if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Cellular capacity unknown: equal-weight plan." else "Weighted by Android link estimates.")
+            else result
+        }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
     @Synchronized fun apply(selected:Set<String>,excluded:Set<String>):String {
         if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."

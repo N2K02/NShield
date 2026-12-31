@@ -9,4 +9,5 @@ object NativeCore {
     @JvmStatic external fun cacheReset(session: Long)
     @JvmStatic external fun cacheGet(session: Long, query: ByteArray, now: Long): ByteArray?
     @JvmStatic external fun cachePut(session: Long, query: ByteArray, answer: ByteArray, now: Long)
+    @JvmStatic external fun distribute(uids:IntArray, existing:IntArray, wifiKbps:Int, cellKbps:Int):IntArray?
 }

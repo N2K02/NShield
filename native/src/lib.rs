@@ -6,6 +6,7 @@ static CACHE:OnceLock<Mutex<(i64,cache::Cache)>>=OnceLock::new();
 fn cache()->&'static Mutex<(i64,cache::Cache)>{CACHE.get_or_init(||Mutex::new((0,cache::Cache::default())))}
 mod packet;
 pub mod policy;
+mod distribution;
 use jni::{JNIEnv, objects::{JByteArray,JClass,JString}, sys::jbyteArray};
 use std::ptr::null_mut;
 
@@ -64,4 +65,21 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cachePut(env:JNIEnv,_:J
     if let (Ok(q),Ok(a),Ok(mut c))=(env.convert_byte_array(q),env.convert_byte_array(a),cache().lock()){
         if c.0==session{c.1.put(&q,&a,now as u64);}
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distribute(env:JNIEnv,_:JClass,uids:jni::objects::JIntArray,existing:jni::objects::JIntArray,wifi:i32,cell:i32)->jni::sys::jintArray {
+    fn read(env:&JNIEnv,a:&jni::objects::JIntArray)->Option<Vec<i32>>{
+        let n=env.get_array_length(a).ok()?;
+        if !(0..=10000).contains(&n){return None;}
+        let mut values=vec![0;n as usize];
+        env.get_int_array_region(a,0,&mut values).ok()?;
+        Some(values)
+    }
+    let Some(u)=read(&env,&uids)else{return null_mut()};
+    let Some(e)=read(&env,&existing)else{return null_mut()};
+    let result=distribution::plan(u,&e,wifi.max(0)as u32,cell.max(0)as u32);
+    let Ok(out)=env.new_int_array(result.len()as i32)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
+    out.into_raw()
 }

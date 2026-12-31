@@ -144,10 +144,13 @@ class MainActivity : ComponentActivity() {
                 when(page) {
                     "Home" -> {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Text(status,style=MaterialTheme.typography.titleLarge)
+                            Text(if(systemPending)"System routing configured" else "Internet accelerator",style=MaterialTheme.typography.titleLarge)
+                            Text("Wi-Fi + 4G/5G • no NShield speed or data cap")
+                            Button(onClick={page="System routing"},enabled=!active&&!systemBusy){Text(if(systemPending)"Manage dual-network routing" else "Configure / start accelerator")}
+                            Text("Optional DNS and firewall • "+status)
                             Text((if(mode==ProtectionMode.DNS)"DNS filtering" else "Selected-app firewall")+" • Rust engine "+if(NativeCore.available)"loaded" else "unavailable")
                             Text(privilege.firstOrNull()?:"Shizuku unavailable")
-                            if(systemPending) Text("System routing preference saved • restore in Settings")
+                            if(systemPending) Text("System preference saved • verify actual traffic on both links; restore in Settings")
                             Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available&&!systemPending&&!systemBusy){Text(if(active)"Stop" else "Start protection")}
                             Text(if(mode==ProtectionMode.DNS) "Resolver: "+resolver.title+". Private DNS and app-owned resolvers may bypass filtering." else "Selected apps: "+selected.size+". Blocks all routed traffic for those apps while active; other apps are unaffected.")
                         } }
@@ -168,7 +171,7 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick={appSearch="";page="Excluded apps"}){Text("Excluded apps")}
                         TextButton(onClick={appSearch="";page="Blocked apps"}){Text("Blocked apps")}
                         TextButton(onClick={page="Networks"}){Text("Wi-Fi & mobile data")}
-                        TextButton(onClick={page="System routing"}){Text("System routing (no VPN)")}
+                        TextButton(onClick={page="System routing"}){Text("Internet accelerator (no VPN)")}
                         TextButton(onClick={appSearch="";page="Mobile apps"}){Text("Mobile-preferred apps")}
                         TextButton(onClick={page="Privileges"}){Text("Shizuku & privileges")}
                         TextButton(onClick={page="Resolver"}){Text("Encrypted DNS resolver")}
@@ -218,11 +221,18 @@ class MainActivity : ComponentActivity() {
                         Text(systemMessage)
                     }
                     "System routing" -> {
-                        Text("Android per-app mobile preference • no VPN")
-                        Text("Selected apps prefer cellular; the remaining apps keep normal Android routing. Not single-flow bonding. Android 13+ experiment; OEM support must be verified.")
+                        Text("Maximum throughput • Wi-Fi + 4G/5G")
+                        Text("No NShield bandwidth limit or mobile-data quota. No DNS filtering or firewall in this mode.")
+                        Text("Automatic distribution uses all eligible launcher apps except exclusions. Selected apps prefer cellular; the remaining apps keep normal Wi-Fi routing. Not per-flow bonding. Android 13+ experiment; OEM support must be verified.")
                         Text("May use paid mobile data. Preferences persist across crashes, force-stop and reboot until restored. Excluded apps are never added by NShield. Existing OS preferences are preserved.")
                         Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
                         Text(if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
+                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&PrivilegeAudit.authorized(),onClick={systemScope.launch{
+                            systemBusy=true
+                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.applyAutomatic(excluded)};systemPending=systemRouting.pending}
+                            finally{systemBusy=false}
+                        }}){Text("Start automatic dual-network distribution")}
+                        Text("Manual selection (optional)")
                         Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&PrivilegeAudit.authorized(),onClick={systemScope.launch{
                             systemBusy=true
                             try{systemMessage=withContext(Dispatchers.IO){systemRouting.apply(mobileApps,excluded)};systemPending=systemRouting.pending}
