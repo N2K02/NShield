@@ -1,0 +1,10 @@
+.gradle/
+**/build/
+**/target/
+local.properties
+networkcore/
+*.apk
+*.jks
+*.p12
+*.pass
+app/src/main/jniLibs/

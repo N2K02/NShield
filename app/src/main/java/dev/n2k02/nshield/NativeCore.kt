@@ -1,0 +1,9 @@
+package dev.n2k02.nshield
+object NativeCore {
+    val available = try { System.loadLibrary("nshield"); true } catch (_: LinkageError) { false } catch (_: SecurityException) { false }
+    @JvmStatic external fun query(packet: ByteArray): ByteArray?
+    @JvmStatic external fun blocked(query: ByteArray, rules: String): Boolean
+    @JvmStatic external fun error(query: ByteArray, code: Int): ByteArray?
+    @JvmStatic external fun reply(packet: ByteArray, answer: ByteArray): ByteArray?
+    @JvmStatic external fun rate(rx: Long, tx: Long, now: Long, lastRx: Long, lastTx: Long, lastMs: Long, vpn: Boolean): DoubleArray?
+}
