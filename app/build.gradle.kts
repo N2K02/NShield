@@ -37,7 +37,7 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
 }
-val verifySharedPins by tasks.registering {
+val verifySharedUpdaterVersion = tasks.register("verifySharedUpdaterVersion") {
     doLast {
         for (name in listOf("debugCompileClasspath", "debugRuntimeClasspath", "releaseCompileClasspath", "releaseRuntimeClasspath")) {
             val modules = configurations.getByName(name).incoming.resolutionResult.allComponents.mapNotNull { it.moduleVersion }
@@ -47,4 +47,4 @@ val verifySharedPins by tasks.registering {
         }
     }
 }
-tasks.matching { it.name == "preBuild" || it.name == "check" }.configureEach { dependsOn(verifySharedPins) }
+tasks.matching { it.name == "preBuild" || it.name == "check" }.configureEach { dependsOn(verifySharedUpdaterVersion) }

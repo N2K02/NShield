@@ -51,6 +51,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.9.4'
+      - name: Check repository signing secret and stable dispatch
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          test -n "$SIGNING_PASSPHRASE" || { echo "::error::Missing SIGNING_PASSPHRASE"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Stable manual release must run on main"
+            exit 1
+          fi
       - name: Read pinned NetworkCore commit
         id: core
         run: echo "rev=$(cat networkcore.rev)" >> "$GITHUB_OUTPUT"
@@ -160,58 +169,57 @@ jobs:
           SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
           N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
           N2K02_PACKAGES_USER: ${{ secrets.N2K02_PACKAGES_TOKEN && 'N2K02' || github.actor }}
-          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
-          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           set -o pipefail
-          gradle --no-daemon testDebugUnitTest assemble$BUILD_VARIANT -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
+          gradle --no-daemon testDebugUnitTest assemble$BUILD_VARIANT assembleRelease -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
             # One annotation with the full error text (GitHub caps annotations per step at 10).
             msg=$(grep -E '^e: |error:|What went wrong|Dependency .* requires|compileSdk|Android Gradle plugin' -A3 build.log | head -80 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
             echo "::error title=Build failed::$msg"
             exit 1
           }
-          # New app: use its own private signing identity, never another app's key.
-          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/"* | sort -V | tail -1)
-          OUT="${APK_NAME:-$APP-$VERSION}.apk"
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
-            K=$(mktemp -d)
-            trap 'rm -rf "$K"' EXIT
-            chmod 700 "$K"
-            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$K/release.keystore"
-            "$BT/apksigner" sign --ks "$K/release.keystore" --ks-pass env:SIGNING_KEYSTORE_PASSWORD --ks-key-alias "$SIGNING_KEY_ALIAS" --key-pass env:SIGNING_KEY_PASSWORD --out "$OUT" "$APK_INPUT"
-            echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
-          elif [ -z "$SIGNING_PASSPHRASE" ] || [ ! -f signing/keys.tar.enc ]; then
-            if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-              echo "::error::NShield signing identity must be configured before stable publication"
-              exit 1
-            fi
-            cp "$APK_INPUT" "$OUT"
-            echo "SIGNED_RELEASE=false" >> "$GITHUB_ENV"
-            echo "::warning::Debug artifact only; NShield signing identity not configured"
-          else
-            K=$(mktemp -d)
-            trap 'rm -rf "$K"' EXIT
-            chmod 700 "$K"
-            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in signing/keys.tar.enc -pass env:SIGNING_PASSPHRASE | tar -xf - -C "$K"
-            export RP=$(cat "$K/release.pass")
-            "$BT/apksigner" sign --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP --out "$OUT" "$APK_INPUT"
-            echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
+          # Sign with the app's private key. It is stored encrypted in signing/keys.tar.enc and
+          # unlocked with the SIGNING_PASSPHRASE repository secret, only for this step.
+          # Key rotation: Android 9+ moves from the old (public test) key to the private key with
+          # a signed proof, so installed apps keep updating without reinstalling; the old key
+          # can no longer push updates there.
+          if [ -z "$SIGNING_PASSPHRASE" ]; then
+            echo "::error title=Missing signing secret::Add the SIGNING_PASSPHRASE secret: repo Settings > Secrets and variables > Actions > New repository secret"
+            exit 1
           fi
-          "$BT/apksigner" verify --print-certs "$OUT"
-          "$BT/zipalign" -c -P 16 4 "$OUT"
+          K=$(mktemp -d); chmod 700 "$K"
+          trap 'rm -rf "$K"' EXIT
+          # Shared encrypted signing material is pinned to the MRadio/AAYouTube blob.
+          ENC="$RUNNER_TEMP/nshield-keys.tar.enc"
+          curl --fail --location --silent --show-error --retry 3 --output "$ENC" "https://raw.githubusercontent.com/N2K02/MRadio/76f1a4fbc136f4f4579c23b6e4fe4eaa64e0226c/signing/keys.tar.enc"
+          test "$(git hash-object "$ENC")" = "5203c1095062ad22099f76d319605ae5b79c0720" || { echo "::error::Signing bundle hash mismatch"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC" -pass env:SIGNING_PASSPHRASE | tar -xf - -C "$K"
+          rm -f "$ENC"
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
+          export RP=$(cat "$K/release.pass") OP=android
+          "$BT/apksigner" rotate --out "$K/lineage" \
+            --old-signer --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --new-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP
+          # GitHub turns spaces in download names into dots, so the file is "<App>-<version>.apk".
+          "$BT/apksigner" sign \
+            --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
+            --lineage "$K/lineage" --rotation-min-sdk-version 28 \
+            --out "${APK_NAME:-$APP-$VERSION}.apk" $APK_INPUT
+          rm -rf "$K"
+          "$BT/zipalign" -c -P 16 4 "${APK_NAME:-$APP-$VERSION}.apk"
+          "$BT/apksigner" verify --print-certs "${APK_NAME:-$APP-$VERSION}.apk" | grep -E "Signer.*(DN|SHA-256 digest)"
 
       - name: Upload APK (workflow artifact)
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.APP }}-${{ env.VERSION }}
           path: ${{ env.APK_NAME || format('{0}-{1}', env.APP, env.VERSION) }}.apk
+          if-no-files-found: error
 
       - name: Publish APK as a release (easy phone download)
-        if: github.event_name != 'pull_request' && env.SIGNED_RELEASE == 'true'
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.VERSION }}
@@ -222,7 +230,7 @@ jobs:
           make_latest: true
 
       - name: Publish signed experimental APK to source PR release
-        if: github.event_name == 'pull_request' && env.SIGNED_RELEASE == 'true'
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
