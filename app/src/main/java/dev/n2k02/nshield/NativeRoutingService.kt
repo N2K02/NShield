@@ -1,0 +1,145 @@
+package dev.n2k02.nshield
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.net.*
+import android.os.*
+import kotlinx.coroutines.*
+import rikka.shizuku.Shizuku
+
+/** Framework routing, no TUN or VPN. All writes use the existing durable rollback
+ * journal. Process death can leave settings changed: the next start restores
+ * explicitly instead of silently overwriting an unrelated system policy. */
+class NativeRoutingService:Service(){
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val handler=Handler(Looper.getMainLooper())
+    private val cm get()=getSystemService(ConnectivityManager::class.java)
+    private data class Link(val network:Network,val caps:NetworkCapabilities?=null,val iface:String?=null,val blocked:Boolean=true)
+    private var wifi:Link?=null
+    private var mobile:Link?=null
+    private val leases=mutableListOf<ConnectivityManager.NetworkCallback>()
+    private var job:Job?=null
+    private var alive=false
+    private var ownJournal=false
+    private lateinit var routing:SystemRouting
+    private val death=Shizuku.OnBinderDeadListener{handler.post{if(alive){ShieldState.notice.value="Shizuku disconnected; restoring routing";job?.cancel()}}}
+    override fun onBind(intent:Intent?):IBinder?=null
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(intent?.action=="stop"){if(job!=null)job?.cancel()else stopSelf();return START_NOT_STICKY}
+        if(intent?.action !in setOf("automatic","manual")){stopSelf();return START_NOT_STICKY}
+        if(job!=null)return START_NOT_STICKY
+        try{
+            routing=SystemRouting(this)
+            val manager=getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel("native_routing","System accelerator",NotificationManager.IMPORTANCE_LOW))
+            val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_shield).setContentTitle("NShield system accelerator")
+                .setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
+            check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
+            check(ShieldState.status.value=="Starting native routing"&&!ShieldState.forwardActive.value)
+            alive=true;ShieldState.nativeActive.value=true
+            ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
+            ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+            Shizuku.addBinderDeadListener(death)
+            request(NetworkCapabilities.TRANSPORT_WIFI)
+            request(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val manual=intent?.action=="manual"
+            job=scope.launch{session(manual)}
+        }catch(e:Exception){
+            ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName);stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+    private fun request(transport:Int){
+        val isWifi=transport==NetworkCapabilities.TRANSPORT_WIFI
+        fun get()=if(isWifi)wifi else mobile
+        fun set(l:Link?){if(isWifi)wifi=l else mobile=l}
+        val cb=object:ConnectivityManager.NetworkCallback(){
+            override fun onAvailable(n:Network){if(alive)set(Link(n))}
+            override fun onCapabilitiesChanged(n:Network,c:NetworkCapabilities){if(alive&&get()?.network==n)set(get()?.copy(caps=c))}
+            override fun onLinkPropertiesChanged(n:Network,p:LinkProperties){if(alive&&get()?.network==n)set(get()?.copy(iface=p.interfaceName))}
+            override fun onBlockedStatusChanged(n:Network,b:Boolean){if(alive&&get()?.network==n)set(get()?.copy(blocked=b))}
+            override fun onLost(n:Network){if(alive&&get()?.network==n)set(null)}
+        }
+        cm.requestNetwork(NetworkRequest.Builder().addTransportType(transport)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),cb,handler)
+        leases.add(cb)
+    }
+    private fun valid(l:Link?):Link?=l?.takeIf{!it.blocked&&it.caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true&&it.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
+    private fun hasVpn()=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}==true
+    private fun sample(l:Link?):InterfaceSample?{
+        val name=l?.iface?:return null
+        if(Build.VERSION.SDK_INT<31)return null
+        return runCatching{InterfaceSample(name,TrafficStats.getRxBytes(name),TrafficStats.getTxBytes(name),SystemClock.elapsedRealtime())}.getOrNull()
+    }
+    private fun publishLinks(w:Link?,m:Link?){
+        val changed=ShieldState.wifiReady.value!=(w!=null)||ShieldState.mobileReady.value!=(m!=null)
+        ShieldState.wifiReady.value=w!=null;ShieldState.mobileReady.value=m!=null
+        if(changed)ShieldState.log("System links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
+    }
+    private suspend fun session(manual:Boolean){
+        val wm=InterfaceMeter();val mm=InterfaceMeter()
+        try{
+            val deadline=SystemClock.elapsedRealtime()+25_000
+            while(true){
+                if(hasVpn())error("Existing VPN takes routing priority")
+                val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
+                if(w!=null&&m!=null)break
+                if(SystemClock.elapsedRealtime()>=deadline)error("Both validated networks unavailable")
+                ShieldState.status.value="Waiting for Wi-Fi and mobile"
+                delay(350)
+            }
+            val prefs=getSharedPreferences("shield",Context.MODE_PRIVATE)
+            val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
+            val selected=prefs.getStringSet("mobileApps",emptySet())?.toSet()?:emptySet()
+            // NonCancellable ensures journal ownership is recorded even when Stop
+            // arrives during the settings write. No other UI writer is enabled.
+            val result=withContext(NonCancellable+Dispatchers.IO){
+                if(!routing.pending){val result=if(manual)routing.apply(selected,excluded,true)else routing.applyAutomatic(excluded,true)
+                    ownJournal=routing.pending;result}
+                else "Existing policy requires restore."
+            }
+            ShieldState.log(result)
+            check(ownJournal&&routing.journalMatches()){result}
+            var lastGood=SystemClock.elapsedRealtime()
+            while(currentCoroutineContext().isActive){
+                if(hasVpn())error("Another VPN became active")
+                if(!PrivilegeAudit.authorized()||!routing.permitted||!routing.journalMatches())error("System routing authorization or policy changed")
+                val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
+                val both=w!=null&&m!=null
+                ShieldState.status.value=if(both)"System routing • both links" else "System routing • one link unavailable"
+                if(both)lastGood=SystemClock.elapsedRealtime()
+                else if(SystemClock.elapsedRealtime()-lastGood>15_000)error("Dual-network link lost; restore routing")
+                ShieldState.nativeWifi.value=wm.sample(sample(w))
+                ShieldState.nativeMobile.value=mm.sample(sample(m))
+                delay(1000)
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){ShieldState.notice.value=e.message?.take(180)?:"System accelerator failed";ShieldState.log("System accelerator stopped: "+e.javaClass.simpleName)}
+        finally{
+            withContext(NonCancellable){
+                if(ownJournal){
+                    val result=withContext(Dispatchers.IO){routing.restore()}
+                    ShieldState.log(result)
+                    if(routing.pending)ShieldState.notice.value=result
+                }
+                cleanup();stopSelf()
+            }
+        }
+    }
+    private fun cleanup(){
+        alive=false
+        runCatching{Shizuku.removeBinderDeadListener(death)}
+        leases.forEach{runCatching{cm.unregisterNetworkCallback(it)}};leases.clear()
+        wifi=null;mobile=null
+        ShieldState.nativeActive.value=false;ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
+        ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+        ShieldState.status.value="Stopped"
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+    override fun onDestroy(){
+        if(job==null)cleanup()else job?.cancel()
+        super.onDestroy()
+    }
+}

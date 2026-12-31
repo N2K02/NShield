@@ -62,7 +62,21 @@ class MainActivity : ComponentActivity() {
         val intent = VpnService.prepare(this)
         if (intent == null) startShield() else consent.launch(intent)
     }
-    private fun stopShield() { stopService(Intent(this, DnsVpnService::class.java));stopService(Intent(this,ForwardVpnService::class.java)) }
+    private fun stopShield() {
+        if(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing"){
+            startService(Intent(this,NativeRoutingService::class.java).setAction("stop"));return
+        }
+        stopService(Intent(this,DnsVpnService::class.java));stopService(Intent(this,ForwardVpnService::class.java))
+    }
+    private fun startNative(manual:Boolean=false){
+        if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
+        if(!SystemRouting(this).permitted||!PrivilegeAudit.authorized()){
+            ShieldState.notice.value="Authorize Shizuku and grant Write secure settings first";return
+        }
+        ShieldState.status.value="Starting native routing"
+        try{startForegroundService(Intent(this,NativeRoutingService::class.java).setAction(if(manual)"manual" else "automatic"))}
+        catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.notice.value="Could not start system accelerator"}
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         forwardRequested=savedInstanceState?.getBoolean("forwardRequested",true)?:true
@@ -102,6 +116,10 @@ class MainActivity : ComponentActivity() {
         val dropped by ShieldState.dropped.collectAsState()
         val notice by ShieldState.notice.collectAsState()
         val forwardActive by ShieldState.forwardActive.collectAsState()
+        val nativeActive by ShieldState.nativeActive.collectAsState()
+        val nativeWifi by ShieldState.nativeWifi.collectAsState()
+        val nativeMobile by ShieldState.nativeMobile.collectAsState()
+        LaunchedEffect(status,nativeActive){systemPending=systemRouting.pending}
         val wifiReady by ShieldState.wifiReady.collectAsState()
         val mobileReady by ShieldState.mobileReady.collectAsState()
         val snackbar=remember { SnackbarHostState() }
@@ -117,6 +135,7 @@ class MainActivity : ComponentActivity() {
         var resolver by remember { mutableStateOf(Resolver.parse(prefs.getString("resolver",null))) }
         var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
         var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
+        var nativeMode by remember { mutableStateOf(prefs.getBoolean("nativeMode",true)) }
         var cellular by remember { mutableStateOf(prefs.getBoolean("dnsCellularFailover",false)) }
         var appSearch by rememberSaveable { mutableStateOf("") }
         var mobileApps by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("mobileApps",emptySet())?:emptySet(),packageName)) }
@@ -163,7 +182,7 @@ class MainActivity : ComponentActivity() {
             bottomBar = { NavigationBar {
                 NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Rounded.Home,null)},label={Text("Home")})
                 NavigationBarItem(page!="Home",{page="Settings"},{Icon(Icons.Rounded.Settings,null)},label={Text("Settings")})
-                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { stopShield(); if(systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}; if(!systemPending){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing" } },{Icon(Icons.Rounded.PowerSettingsNew,null)},label={Text("Quit")})
+                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { systemBusy=true;try{stopShield();if(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing"){kotlinx.coroutines.withTimeoutOrNull(10000){while(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing")delay(100)}};if(!ShieldState.nativeActive.value&&systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()}};systemPending=systemRouting.pending;if(!systemPending&&!ShieldState.nativeActive.value){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing"}finally{systemBusy=false} } },{Icon(Icons.Rounded.PowerSettingsNew,null)},label={Text("Quit")})
             } }
         ) { pad ->
             if(page=="Updates") {
@@ -193,32 +212,38 @@ class MainActivity : ComponentActivity() {
                                     Spacer(Modifier.weight(1f))
                                     StatusPill(if(privilege.firstOrNull()=="Shizuku shell UID 2000")"Shizuku connected" else "Shizuku optional",privilege.firstOrNull()=="Shizuku shell UID 2000")
                                 }
-                                Text(if(systemPending)"System routing" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                Text(if(systemPending)"System preference configured" else if(active)status else "Wi-Fi + mobile data",style=MaterialTheme.typography.bodyLarge)
-                                Text(TrafficMetrics.speed(wifiSpeed+mobileSpeed),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
-                                Text("Forwarded payload rate • download + upload",style=MaterialTheme.typography.labelMedium)
+                                Text(if(nativeActive||systemPending)"System accelerator" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                                Text(if(active)status else if(systemPending)"Restore previous system routing" else "Wi-Fi + mobile data",style=MaterialTheme.typography.bodyLarge)
+                                val showNative=nativeActive||(!active&&nativeMode)
+                                val nativeRate=(nativeWifi?.let{it.downMbps+it.upMbps}?:0.0)+(nativeMobile?.let{it.downMbps+it.upMbps}?:0.0)
+                                Text(if(showNative&&nativeWifi==null&&nativeMobile==null)"— Mbps" else TrafficMetrics.speed(if(showNative)nativeRate else wifiSpeed+mobileSpeed),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
+                                Text(if(showNative)"Device interface traffic • download + upload" else "Forwarded payload rate • download + upload",style=MaterialTheme.typography.labelMedium)
                                 if(forwardActive&&status=="Waiting for internet links")LoadingIndicator()
-                                Button(onClick={if(active)stopShield() else requestShield(true)},enabled=!systemPending&&!systemBusy&&NativeCore.available,
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    FilterChip(selected=nativeMode,onClick={nativeMode=true;prefs.edit().putBoolean("nativeMode",true).apply()},enabled=!active&&!systemPending,label={Text("System • no VPN")})
+                                    FilterChip(selected=!nativeMode,onClick={nativeMode=false;prefs.edit().putBoolean("nativeMode",false).apply()},enabled=!active&&!systemPending,label={Text("Local VPN")})
+                                }
+                                Button(onClick={if(active)stopShield() else if(nativeMode){if(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000")startNative() else page="Privileges"}else requestShield(true)},enabled=(active||!systemPending)&&!systemBusy&&NativeCore.available,
                                     modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                     Icon(if(active)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                    Spacer(Modifier.width(8.dp));Text(if(active)"Stop" else "Start accelerator")
+                                    Spacer(Modifier.width(8.dp));Text(if(active)"Stop" else if(nativeMode&&(!grant||privilege.firstOrNull()!="Shizuku shell UID 2000"))"Set up Shizuku" else "Start accelerator")
                                 }
-                                if(systemPending)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
-                                Text("Local VPN • no NShield speed or mobile-data cap",style=MaterialTheme.typography.bodySmall)
+                                if(systemPending&&!nativeActive)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
+                                Text(if(showNative)"No VPN • per-app routing • no NShield data cap" else "Local VPN • per-connection routing • no NShield data cap",style=MaterialTheme.typography.bodySmall)
                             }
                         }
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifiReady,wifiSpeed,forwardWifi,Modifier.weight(1f))
-                            LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobileReady,mobileSpeed,forwardMobile,Modifier.weight(1f))
+                            LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifiReady,wifiSpeed,forwardWifi,Modifier.weight(1f),nativeWifi,nativeActive||(!active&&nativeMode))
+                            LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobileReady,mobileSpeed,forwardMobile,Modifier.weight(1f),nativeMobile,nativeActive||(!active&&nativeMode))
                         }
                         SettingsGroup{
-                            ListItem(headlineContent={Text("Opened connections")},supportingContent={Text("TCP and UDP • current / last session")},leadingContent={Icon(Icons.Rounded.SwapHoriz,null)},trailingContent={Text(forwardFlows.toString(),style=MaterialTheme.typography.titleLarge)})
+                            if(!nativeActive&&!nativeMode)ListItem(headlineContent={Text("Opened connections")},supportingContent={Text("TCP and UDP • current / last session")},leadingContent={Icon(Icons.Rounded.SwapHoriz,null)},trailingContent={Text(forwardFlows.toString(),style=MaterialTheme.typography.titleLarge)})
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
                             ListItem(headlineContent={Text("Device traffic estimate")},supportingContent={Text(networkSummary)},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Text(rate,style=MaterialTheme.typography.bodySmall)})
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
                             SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} saved • normal network routing",{appSearch="";page="Excluded apps"})
                         }
-                        Text("New connections can use either link. Existing connections may reconnect when a link is lost.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if(nativeActive||nativeMode)"System mode distributes apps, not individual sockets. Interface counters include all device traffic." else "New connections can use either link. Existing connections may reconnect when a link is lost.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
                             SettingsTile(Icons.Rounded.Notifications,"Enable notifications","Show accelerator status and Stop action",{notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)})
                         }
@@ -300,18 +325,10 @@ class MainActivity : ComponentActivity() {
                         Text("May use paid mobile data. Preferences persist across crashes, force-stop and reboot until restored. Excluded apps are never added by NShield. Existing OS preferences are preserved.")
                         Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
                         Text(if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
-                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={systemScope.launch{
-                            systemBusy=true
-                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.applyAutomatic(excluded)};systemPending=systemRouting.pending}
-                            finally{systemBusy=false}
-                        }}){Text("Start automatic dual-network distribution")}
+                        Button(enabled=(nativeActive||(!active&&!systemPending&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000"))&&!systemBusy,onClick={if(nativeActive)stopShield()else startNative()}){Text(if(nativeActive)"Stop system accelerator" else "Start automatic dual-network distribution")}
                         Text("Manual selection (optional)")
-                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={systemScope.launch{
-                            systemBusy=true
-                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.apply(mobileApps,excluded)};systemPending=systemRouting.pending}
-                            finally{systemBusy=false}
-                        }}){Text("Apply selected mobile preference")}
-                        Button(enabled=systemPending&&!systemBusy,onClick={systemScope.launch{
+                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={startNative(true)}){Text("Start manual app distribution")}
+                        Button(enabled=systemPending&&!nativeActive&&!systemBusy,onClick={systemScope.launch{
                             systemBusy=true
                             try{systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}
                             finally{systemBusy=false}

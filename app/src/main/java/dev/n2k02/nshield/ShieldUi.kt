@@ -69,7 +69,7 @@ internal fun SettingsGroup(content:@Composable ColumnScope.()->Unit){
 }
 
 @Composable
-internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,bytes:Long,modifier:Modifier=Modifier){
+internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,bytes:Long,modifier:Modifier=Modifier,nativeTraffic:InterfaceTraffic?=null,nativeMode:Boolean=false){
     Card(modifier=modifier,shape=RoundedCornerShape(24.dp),
         colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHigh)){
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
@@ -79,8 +79,8 @@ internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,by
             }
             Text(if(ready)"Available" else "Not acquired",style=MaterialTheme.typography.labelMedium,
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(TrafficMetrics.speed(rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-            Text(TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(nativeMode&&nativeTraffic==null)"—" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps+nativeTraffic.upMbps else rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+            Text(if(nativeMode){nativeTraffic?.let{"↓ "+TrafficMetrics.speed(it.downMbps)+" • ↑ "+TrafficMetrics.speed(it.upMbps)}?:"Interface data unavailable"} else TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

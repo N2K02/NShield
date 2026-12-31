@@ -102,10 +102,10 @@ class SystemRouting(private val context:Context) {
     }
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
-    @Synchronized fun applyAutomatic(excluded:Set<String>):String {
+    @Synchronized fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String {
         if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."
         if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped")return "Stop NShield VPN before starting."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before starting."
         if(!NativeCore.available)return "Native planner unavailable."
         return try{
             val cm=context.getSystemService(ConnectivityManager::class.java)
@@ -132,15 +132,15 @@ class SystemRouting(private val context:Context) {
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
             if(read()!=before)return "System preference changed externally; retry."
-            val result=apply(selected,excluded)
+            val result=apply(selected,excluded,managed)
             if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Cellular capacity unknown: equal-weight plan." else "Weighted by Android link estimates.")
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    @Synchronized fun apply(selected:Set<String>,excluded:Set<String>):String {
+    @Synchronized fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String {
         if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."
         if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped")return "Stop NShield VPN before applying."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before applying."
         val filtered=selected-excluded-context.packageName
         val ids=selectionUids(filtered)
         if(ids.isEmpty()||ids.size!=filtered.size)return "Select supported, installed apps with unique UIDs."
@@ -173,5 +173,6 @@ class SystemRouting(private val context:Context) {
             }else "Restore failed; saved journal retained."
         }catch(_:Exception){"Restore failed; saved journal retained."}
     }
+    fun journalMatches():Boolean=runCatching{pending&&read()==prefs.getString("applied",null)}.getOrDefault(false)
     private fun clear(){prefs.edit().clear().commit()}
 }
