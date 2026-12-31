@@ -39,3 +39,6 @@ Android 10+ local VPN, independent of the optional no-VPN per-app system prefere
 
 ## Shared Android CI contract
 Uses the same signing lineage as LocalADB/MRadio, pinned encrypted bundle with hash verification, signed stable and experimental releases, separate read-only validation, release contract and updater guards, grouped Dependabot updates, strict Dependabot merge, and guarded retention/merged-branch cleanup. Signing failures are explicit; no unsigned or debug-key release is published. Existing debug artifact installations may need uninstalling before installing the shared-signed APK. Maintenance workflows scheduled on the default branch take effect after the experimental PR is approved and merged.
+
+## Interface and diagnostics
+Accelerator-first Material 3 Expressive screen with one primary control, link-specific forwarded payload rates and session totals, Shizuku status, and grouped mRadio-style Settings. App selection uses a lazy list, asynchronously loaded launcher icons, search and selected-only filter. No user-facing Logs destination; fixed, non-payload lifecycle events remain available via Android Logcat (NShield tag). Optional DNS/firewall start lives on its own settings page. Link availability and byte counters are not a guarantee of measured internet speed.

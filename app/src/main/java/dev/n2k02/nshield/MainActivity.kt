@@ -17,6 +17,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,7 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private var forwardRequested=false
+    private var forwardRequested=true
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    override fun onSaveInstanceState(outState:Bundle){outState.putBoolean("forwardRequested",forwardRequested);super.onSaveInstanceState(outState)}
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) startShield()
     }
@@ -59,14 +65,15 @@ class MainActivity : ComponentActivity() {
     private fun stopShield() { stopService(Intent(this, DnsVpnService::class.java));stopService(Intent(this,ForwardVpnService::class.java)) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        forwardRequested=savedInstanceState?.getBoolean("forwardRequested",true)?:true
         LiveUpdater.init(this)
         setContent { N2K02Theme { Screen() } }
     }
     override fun onResume() { super.onResume(); LiveUpdater.onResume(this) }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
     @Composable private fun Screen() {
-        var page by remember { mutableStateOf("Home") }
+        var page by rememberSaveable { mutableStateOf("Home") }
         val systemRouting=remember { SystemRouting(this@MainActivity) }
         var systemPending by remember { mutableStateOf(systemRouting.pending) }
         var privilege by remember { mutableStateOf(PrivilegeAudit.summary()) }
@@ -93,7 +100,12 @@ class MainActivity : ComponentActivity() {
         val failed by ShieldState.failed.collectAsState()
         val cached by ShieldState.cached.collectAsState()
         val dropped by ShieldState.dropped.collectAsState()
-        val logs by ShieldState.logs.collectAsState()
+        val notice by ShieldState.notice.collectAsState()
+        val forwardActive by ShieldState.forwardActive.collectAsState()
+        val wifiReady by ShieldState.wifiReady.collectAsState()
+        val mobileReady by ShieldState.mobileReady.collectAsState()
+        val snackbar=remember { SnackbarHostState() }
+        LaunchedEffect(notice){if(notice.isNotEmpty()){ShieldState.notice.value="";snackbar.showSnackbar(notice)}}
         val links by ShieldState.links.collectAsState()
         val forwardWifi by ShieldState.forwardWifiBytes.collectAsState()
         val forwardMobile by ShieldState.forwardMobileBytes.collectAsState()
@@ -106,12 +118,22 @@ class MainActivity : ComponentActivity() {
         var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
         var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
         var cellular by remember { mutableStateOf(prefs.getBoolean("dnsCellularFailover",false)) }
-        var appSearch by remember { mutableStateOf("") }
+        var appSearch by rememberSaveable { mutableStateOf("") }
         var mobileApps by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("mobileApps",emptySet())?:emptySet(),packageName)) }
         var networkSummary by remember { mutableStateOf("Checking networks") }
         var rules by remember { mutableStateOf(prefs.getString("rules", Rules.DEFAULT) ?: Rules.DEFAULT) }
         var rate by remember { mutableStateOf("Measuring…") }
         val active = status != "Stopped"
+        var wifiSpeed by remember { mutableDoubleStateOf(0.0) }
+        var mobileSpeed by remember { mutableDoubleStateOf(0.0) }
+        LaunchedEffect(page,forwardActive) {
+            wifiSpeed=0.0;mobileSpeed=0.0
+            if(page=="Home"&&forwardActive) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
+                var w=ShieldState.forwardWifiBytes.value;var m=ShieldState.forwardMobileBytes.value;var t=SystemClock.elapsedRealtime()
+                while(true){delay(1000);val nw=ShieldState.forwardWifiBytes.value;val nm=ShieldState.forwardMobileBytes.value;val nt=SystemClock.elapsedRealtime()
+                    wifiSpeed=TrafficMetrics.mbps(nw,w,nt-t);mobileSpeed=TrafficMetrics.mbps(nm,m,nt-t);w=nw;m=nm;t=nt}
+            }
+        }
         LaunchedEffect(page,active) {
             if (page != "Home" || !NativeCore.available) return@LaunchedEffect
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -133,70 +155,109 @@ class MainActivity : ComponentActivity() {
         }
         BackHandlerCompat(page != "Home") { page = if(page=="Settings") "Home" else "Settings" }
         Scaffold(
+            snackbarHost={SnackbarHost(snackbar)},
             topBar = { TopAppBar(title = { Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-                Icon(when(page){"Home"->Icons.Default.Home;"Settings"->Icons.Default.Settings;"Updates"->Icons.Default.Refresh;"Logs"->Icons.Default.List;else->Icons.Default.Security},null)
-                Spacer(Modifier.width(8.dp)); Text(page); Spacer(Modifier.weight(1f)); Icon(Icons.Default.Security,null); Spacer(Modifier.width(4.dp)); Text("NShield")
+                Icon(when(page){"Home"->Icons.Rounded.Home;"Settings"->Icons.Rounded.Settings;"Updates"->Icons.Rounded.SystemUpdate;"Networks"->Icons.Rounded.Wifi;"System routing"->Icons.Rounded.Speed;"Excluded apps"->Icons.Rounded.Apps;"Blocked apps"->Icons.Rounded.Block;"Mobile apps"->Icons.Rounded.SignalCellularAlt;"Resolver","DNS rules"->Icons.Rounded.Dns;"Privileges"->Icons.Rounded.VpnKey;else->Icons.Rounded.Security},null)
+                Spacer(Modifier.width(8.dp)); Text(page,modifier=Modifier.weight(1f),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis); Spacer(Modifier.width(8.dp)); Icon(Icons.Rounded.Security,null); Spacer(Modifier.width(4.dp)); Text("NShield")
             } }) },
             bottomBar = { NavigationBar {
-                NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Default.Home,null)},label={Text("Home")})
-                NavigationBarItem(page!="Home",{page="Settings"},{Icon(Icons.Default.Settings,null)},label={Text("Settings")})
-                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { stopShield(); if(systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}; if(!systemPending){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing" } },{Icon(Icons.Default.ExitToApp,null)},label={Text("Quit")})
+                NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Rounded.Home,null)},label={Text("Home")})
+                NavigationBarItem(page!="Home",{page="Settings"},{Icon(Icons.Rounded.Settings,null)},label={Text("Settings")})
+                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { stopShield(); if(systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}; if(!systemPending){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing" } },{Icon(Icons.Rounded.PowerSettingsNew,null)},label={Text("Quit")})
             } }
         ) { pad ->
             if(page=="Updates") {
                 val experimental by LiveUpdater.experimentalEnabled.collectAsState()
                 N2K02UpdatePage(controller=LiveUpdater.controller, installGuard=LiveUpdater.installGuard, modifier=Modifier.padding(pad), experimentalEnabled=experimental, onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
-            } else Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            } else if(page in setOf("Excluded apps","Blocked apps","Mobile apps")){
+                val excluding=page=="Excluded apps";val mobile=page=="Mobile apps"
+                val saved=if(excluding)excluded else if(mobile)mobileApps else selected
+                AppPicker(title=page,
+                    description=if(excluding)"Bypass NShield. YouTube Music is excluded by default." else if(mobile)"Prefer mobile data in no-VPN mode. Exclusions take priority." else "Disconnect selected apps only in the optional firewall mode.",
+                    query=appSearch,onQuery={appSearch=it},selected=saved,exclusions=excluded,isExclusion=excluding,
+                    editable=!active&&!systemPending&&!systemBusy,
+                    onToggle={pkg,checked->
+                        val next=AppSelection.sanitize(if(checked)saved+pkg else saved-pkg,packageName)
+                        if(excluding){excluded=next;prefs.edit().putStringSet("excludedApps",next).apply()}
+                        else if(mobile){mobileApps=next;prefs.edit().putStringSet("mobileApps",next).apply()}
+                        else{selected=next;prefs.edit().putStringSet("blockedApps",next).apply()}
+                    },modifier=Modifier.padding(pad))
+            } else Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(page) {
                     "Home" -> {
-                        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Text(if(systemPending)"System routing configured" else "Internet accelerator",style=MaterialTheme.typography.titleLarge)
-                            Text("Wi-Fi + 4G/5G • no NShield speed or data cap")
-                            Button(onClick={if(active)stopShield() else requestShield(true)},enabled=!systemPending&&!systemBusy&&NativeCore.available){Text(if(active)"Stop active mode" else "Start dual-link accelerator (experimental)")}
-                            Text("Local VPN • Cloudflare DNS • no external tunnel server. Uses mobile data. Existing sessions may reconnect.")
-                            TextButton(onClick={page="System routing"},enabled=!active&&!systemBusy){Text("Alternative: no-VPN app distribution")}
-                            Text("Optional DNS and firewall • "+status)
-                            Text((if(mode==ProtectionMode.DNS)"DNS filtering" else "Selected-app firewall")+" • Rust engine "+if(NativeCore.available)"loaded" else "unavailable")
-                            Text(privilege.firstOrNull()?:"Shizuku unavailable")
-                            if(systemPending) Text("System preference saved • verify actual traffic on both links; restore in Settings")
-                            Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available&&!systemPending&&!systemBusy){Text(if(active)"Stop" else "Start protection")}
-                            Text(if(mode==ProtectionMode.DNS) "Resolver: "+resolver.title+". Private DNS and app-owned resolvers may bypass filtering." else "Selected apps: "+selected.size+". Blocks all routed traffic for those apps while active; other apps are unaffected.")
-                        } }
-                        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
-                            Text("Device traffic estimate",style=MaterialTheme.typography.titleMedium);Text(rate)
-                            Text(networkSummary)
-                            Text(links)
-                            Text("Forwarded payload: Wi-Fi "+forwardWifi+" B / Mobile "+forwardMobile+" B")
-                            Text("Opened TCP/UDP flows: "+forwardFlows)
-                            Text("DNS requests: Wi-Fi "+wifiQueries+" / Mobile "+mobileQueries)
-                            Text("Excluded apps: "+excluded.size)
-                            Text("Allowed: "+allowed+"   DNS blocked: "+blocked+"   Failed: "+failed)
-                            Text("Cache hits: "+cached+"   Packets denied: "+dropped)
-                        } }
-                        Text("Dual-link forwarding distributes separate connections. It does not bond one TCP/UDP flow or migrate established connections. DNS and firewall are separate optional modes.")
+                        Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),
+                            colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
+                            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                    Icon(Icons.Rounded.Speed,null,modifier=Modifier.size(36.dp))
+                                    Spacer(Modifier.weight(1f))
+                                    StatusPill(if(PrivilegeAudit.authorized())"Shizuku connected" else "Shizuku optional",privilege.firstOrNull()=="Shizuku shell UID 2000")
+                                }
+                                Text(if(systemPending)"System routing" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                                Text(if(systemPending)"System preference configured" else if(active)status else "Wi-Fi + mobile data",style=MaterialTheme.typography.bodyLarge)
+                                Text(TrafficMetrics.speed(wifiSpeed+mobileSpeed),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
+                                Text("Forwarded payload rate • download + upload",style=MaterialTheme.typography.labelMedium)
+                                if(forwardActive&&status=="Waiting for internet links")LoadingIndicator()
+                                Button(onClick={if(active)stopShield() else requestShield(true)},enabled=!systemPending&&!systemBusy&&NativeCore.available,
+                                    modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    Icon(if(active)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
+                                    Spacer(Modifier.width(8.dp));Text(if(active)"Stop" else "Start accelerator")
+                                }
+                                if(systemPending)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
+                                Text("Local VPN • no NShield speed or mobile-data cap",style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifiReady,wifiSpeed,forwardWifi,Modifier.weight(1f))
+                            LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobileReady,mobileSpeed,forwardMobile,Modifier.weight(1f))
+                        }
+                        SettingsGroup{
+                            ListItem(headlineContent={Text("Opened connections")},supportingContent={Text("TCP and UDP • current / last session")},leadingContent={Icon(Icons.Rounded.SwapHoriz,null)},trailingContent={Text(forwardFlows.toString(),style=MaterialTheme.typography.titleLarge)})
+                            HorizontalDivider(Modifier.padding(horizontal=16.dp))
+                            ListItem(headlineContent={Text("Device traffic estimate")},supportingContent={Text(networkSummary)},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Text(rate,style=MaterialTheme.typography.bodySmall)})
+                            HorizontalDivider(Modifier.padding(horizontal=16.dp))
+                            SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} saved • normal network routing",{appSearch="";page="Excluded apps"})
+                        }
+                        Text("New connections can use either link. Existing connections may reconnect when a link is lost.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                            SettingsTile(Icons.Rounded.Notifications,"Enable notifications","Show accelerator status and Stop action",{notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)})
+                        }
                     }
                     "Settings" -> {
-                        TextButton(onClick={page="Protection"}){Text("Protection mode")}
-                        TextButton(onClick={page="DNS rules"}){Text("DNS rules")}
-                        TextButton(onClick={appSearch="";page="Excluded apps"}){Text("Excluded apps")}
-                        TextButton(onClick={appSearch="";page="Blocked apps"}){Text("Blocked apps")}
-                        TextButton(onClick={page="Networks"}){Text("Wi-Fi & mobile data")}
-                        TextButton(onClick={page="System routing"}){Text("Internet accelerator (no VPN)")}
-                        TextButton(onClick={appSearch="";page="Mobile apps"}){Text("Mobile-preferred apps")}
-                        TextButton(onClick={page="Privileges"}){Text("Shizuku & privileges")}
-                        TextButton(onClick={page="Resolver"}){Text("Encrypted DNS resolver")}
-                        HorizontalDivider()
-                        TextButton(onClick={page="Logs"}){Text("Logs")}
-                        TextButton(onClick={page="Updates"}){Text("About & updates")}
+                        SectionHeading("Acceleration")
+                        SettingsGroup {
+                            SettingsTile(Icons.Rounded.Wifi,"Wi-Fi & mobile data","Link status and network options",{page="Networks"})
+                            SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} apps bypass NShield",{appSearch="";page="Excluded apps"})
+                            SettingsTile(Icons.Rounded.Speed,"System routing","Alternative no-VPN app distribution",{page="System routing"})
+                            SettingsTile(Icons.Rounded.SignalCellularAlt,"Mobile-preferred apps","Manual system routing selection",{appSearch="";page="Mobile apps"})
+                        }
+                        SectionHeading("Optional protection")
+                        SettingsGroup{
+                            SettingsTile(Icons.Rounded.Security,"Protection mode","DNS filtering or selected-app firewall",{page="Protection"})
+                            SettingsTile(Icons.Rounded.Dns,"DNS resolver",resolver.title+" • optional encrypted DNS",{page="Resolver"})
+                            SettingsTile(Icons.Rounded.FilterList,"DNS rules","Manage blocked domains",{page="DNS rules"})
+                            SettingsTile(Icons.Rounded.Block,"Blocked apps","${selected.size} selected",{appSearch="";page="Blocked apps"})
+                        }
+                        HorizontalDivider(Modifier.padding(top=6.dp))
+                        SectionHeading("System")
+                        SettingsGroup{
+                            SettingsTile(Icons.Rounded.VpnKey,"Shizuku & privileges",privilege.firstOrNull()?:"Unavailable",{page="Privileges"})
+                            SettingsTile(Icons.Rounded.Info,"About & updates","App version and experimental releases",{page="Updates"})
+                        }
                     }
                     "Protection" -> {
-                        Text("Stop protection before changing modes. Android allows one VPN at a time.")
+                        Text("Optional protection runs separately from acceleration. Android allows one VPN at a time.")
                         ProtectionMode.entries.forEach { item ->
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 RadioButton(selected=mode==item,enabled=!active,onClick={mode=item;prefs.edit().putString("mode",item.name).apply()})
                                 Text(if(item==ProtectionMode.DNS)"DNS filtering" else "Block selected apps")
                             }
                         }
+                        Button(onClick={if(active)stopShield() else requestShield(false)},enabled=NativeCore.available&&!systemPending&&!systemBusy,modifier=Modifier.fillMaxWidth()){
+                            Text(if(active)"Stop active mode" else "Start optional protection")
+                        }
+                        Text("DNS allowed: $allowed • blocked: $blocked • failed: $failed")
+                        Text("Cache hits: $cached • denied packets: $dropped")
                     }
                     "Resolver" -> {
                         Text("DNS questions not blocked locally are sent to the selected provider over HTTPS. Stop protection to change.")
@@ -214,7 +275,9 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.width(8.dp));Text("Experimental DNS failover")
                         }
                         Text("Keeps cellular available while Wi-Fi is validated and retries failed encrypted DNS requests. Uses mobile data; stops on Data Saver, battery saver, severe thermal status or roaming. Daily attempt allowance: 64 attempts (64 KiB reserved each), not a measured carrier data cap.")
-                        Text("Full application traffic acceleration is not yet available. No secondary radio is requested unless this switch is enabled.")
+                        Text("The accelerator independently requests both networks without this DNS-only setting. Wi-Fi: "+if(wifiReady)"available" else "not acquired")
+                        Text("Mobile: "+if(mobileReady)"available" else "not acquired")
+                        Text("DNS failover requests: Wi-Fi "+wifiQueries+" / mobile "+mobileQueries)
                     }
                     "Privileges" -> {
                         Text("Shizuku authorization and actual shell permissions; grants do not imply system/root identity.")
@@ -255,36 +318,11 @@ class MainActivity : ComponentActivity() {
                         }}){Text("Restore original routing")}
                         Text(systemMessage)
                     }
-                    "Excluded apps", "Blocked apps", "Mobile apps" -> {
-                        val excluding=page=="Excluded apps"
-                        val mobile=page=="Mobile apps"
-                        Text(if(excluding)"Excluded apps bypass NShield completely, including DNS filtering and app blocking. YouTube Music is excluded by default; you can change this. Stop protection before editing." else if(mobile)"Select apps that should prefer cellular in system routing mode. Exclusions take precedence. Restore system routing before editing." else "Select apps to disconnect completely in app-block mode. Exclusions take precedence. Stop protection before editing.")
-                        OutlinedTextField(appSearch,{appSearch=it},modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Search apps or package")})
-                        val apps=remember {
-                            packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
-                                .filter{it.activityInfo.packageName!=packageName}.distinctBy{it.activityInfo.packageName}
-                                .map{it.activityInfo.packageName to it.loadLabel(packageManager).toString()}.sortedBy{it.second.lowercase()}
-                        }
-                        val saved=if(excluding)excluded else if(mobile)mobileApps else selected
-                        val shown=(apps + saved.filter { p->apps.none{it.first==p} }.map{it to it}).filter{it.first.contains(appSearch,true)||it.second.contains(appSearch,true)}
-                        shown.forEach { (pkg,label) ->
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Checkbox(checked=pkg in saved,enabled=!active&&!systemPending&&!systemBusy&&(excluding||pkg !in excluded),onCheckedChange={checked->
-                                    val next=AppSelection.sanitize(if(checked)saved+pkg else saved-pkg,packageName)
-                                    if(excluding){excluded=next;prefs.edit().putStringSet("excludedApps",next).apply()}
-                                    else if(mobile){mobileApps=next;prefs.edit().putStringSet("mobileApps",next).apply()}
-                                    else{selected=next;prefs.edit().putStringSet("blockedApps",next).apply()}
-                                })
-                                Column { Text(label);Text(pkg+(if(!excluding&&pkg in excluded)" • excluded" else ""),style=MaterialTheme.typography.bodySmall) }
-                            }
-                        }
-                    }
                     "DNS rules" -> {
                         Text("One domain per line. Matching subdomains are blocked. Stop filtering before changing rules.")
                         OutlinedTextField(rules,{if(it.length<=262144)rules=it},modifier=Modifier.fillMaxWidth(),enabled=!active,label={Text("Blocked domains")})
                         Button(enabled=!active,onClick={rules=Rules.normalize(rules);prefs.edit().putString("rules",rules).apply();ShieldState.log("DNS rules saved")}){Text("Save")}
                     }
-                    "Logs" -> { Text("Local diagnostic events only; no domain names or payloads."); logs.forEach { Text(it) }; TextButton(onClick={ShieldState.logs.value=emptyList()}){Text("Clear")} }
                 }
             }
         }

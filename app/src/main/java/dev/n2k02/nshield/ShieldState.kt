@@ -1,6 +1,10 @@
 package dev.n2k02.nshield
 import kotlinx.coroutines.flow.MutableStateFlow
 object ShieldState {
+    val forwardActive = MutableStateFlow(false)
+    val wifiReady = MutableStateFlow(false)
+    val mobileReady = MutableStateFlow(false)
+    val notice = MutableStateFlow("")
     val status = MutableStateFlow("Stopped")
     val allowed = MutableStateFlow(0L)
     val blocked = MutableStateFlow(0L)
@@ -14,7 +18,13 @@ object ShieldState {
     val dropped = MutableStateFlow(0L)
     val failed = MutableStateFlow(0L)
     val logs = MutableStateFlow<List<String>>(emptyList())
-    @Synchronized fun log(message: String) { logs.value = (listOf(message) + logs.value).take(100) }
+    @Synchronized fun log(message: String) {
+        // Only fixed lifecycle/diagnostic messages, never packet payloads or hostnames.
+        val safe=message.take(240)
+        logs.value = (listOf(safe) + logs.value).take(100)
+        runCatching { android.util.Log.i("NShield",safe) }
+        if(safe.contains("failed",true)||safe.contains("unavailable",true)||safe.contains("before starting",true)||safe.contains("requires",true)||safe.contains("Select apps",true)||safe.contains("No validated",true)||safe.contains("exited",true)) notice.value=safe
+    }
 }
 object Rules {
     const val DEFAULT = "doubleclick.net\ngoogleadservices.com\nadservice.google.com"

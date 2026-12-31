@@ -42,6 +42,8 @@ class ForwardVpnService:VpnService(){
             val stop=PendingIntent.getService(this,7,Intent(this,ForwardVpnService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(2,Notification.Builder(this,"accelerator").setSmallIcon(R.drawable.ic_shield).setContentTitle("NShield accelerator").setContentText("Experimental Wi-Fi + mobile forwarding").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             running=true;session=sequence.incrementAndGet()
+            ShieldState.forwardActive.value=true
+            ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             check(NativeCore.forwardPrepare(session))
             ShieldState.status.value="Waiting for internet links"
             ShieldState.forwardWifiBytes.value=0;ShieldState.forwardMobileBytes.value=0;ShieldState.forwardFlows.value=0
@@ -71,6 +73,9 @@ class ForwardVpnService:VpnService(){
     private fun refresh(){
         if(!running)return
         val w=valid(wifi);val m=valid(mobile)
+        val wasWifi=ShieldState.wifiReady.value;val wasMobile=ShieldState.mobileReady.value
+        ShieldState.wifiReady.value=w!=null;ShieldState.mobileReady.value=m!=null
+        if(wasWifi!=(w!=null)||wasMobile!=(m!=null))ShieldState.log("Accelerator links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
         NativeCore.forwardUpdate(session,w?.network?.networkHandle?:0,m?.network?.networkHandle?:0,w?.caps?.linkDownstreamBandwidthKbps?:0,m?.caps?.linkDownstreamBandwidthKbps?:0)
         val available=listOfNotNull(w?.network,m?.network)
         if(available.isEmpty()){
@@ -112,6 +117,7 @@ class ForwardVpnService:VpnService(){
     override fun onRevoke(){stopSelf();super.onRevoke()}
     override fun onDestroy(){
         running=false;handler.removeCallbacksAndMessages(null)
+        ShieldState.forwardActive.value=false;ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
         if(session!=0L)runCatching{NativeCore.forwardStop(session)}
         try{fd?.close()}catch(_:Exception){};fd=null
         listOfNotNull(wifiCallback,mobileCallback).forEach{runCatching{cm.unregisterNetworkCallback(it)}}
