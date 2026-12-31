@@ -1,6 +1,8 @@
 package dev.n2k02.nshield
 
 import android.content.Intent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -28,7 +30,15 @@ class MainActivity : ComponentActivity() {
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) startShield()
     }
-    private fun startShield() { startForegroundService(Intent(this, DnsVpnService::class.java).setAction("start")) }
+    private fun startShield() {
+        val prefs=getSharedPreferences("shield",MODE_PRIVATE)
+        if(prefs.getString("mode","DNS")=="APP_BLOCK" && AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName).isEmpty()){
+            ShieldState.log("Select apps in Settings before starting app blocking");return
+        }
+        ShieldState.status.value="Starting"
+        try { startForegroundService(Intent(this,DnsVpnService::class.java).setAction("start")) }
+        catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.log("Start failed: "+e.javaClass.simpleName)}
+    }
     private fun requestShield() {
         if (!NativeCore.available) { ShieldState.log("Native engine unavailable"); return }
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -54,21 +64,35 @@ class MainActivity : ComponentActivity() {
         val blocked by ShieldState.blocked.collectAsState()
         val allowed by ShieldState.allowed.collectAsState()
         val failed by ShieldState.failed.collectAsState()
+        val cached by ShieldState.cached.collectAsState()
+        val dropped by ShieldState.dropped.collectAsState()
         val logs by ShieldState.logs.collectAsState()
         val prefs = remember { getSharedPreferences("shield", MODE_PRIVATE) }
+        var mode by remember { mutableStateOf(if(prefs.getString("mode","DNS")=="APP_BLOCK") ProtectionMode.APP_BLOCK else ProtectionMode.DNS) }
+        var resolver by remember { mutableStateOf(Resolver.parse(prefs.getString("resolver",null))) }
+        var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
+        var networkSummary by remember { mutableStateOf("Checking networks") }
         var rules by remember { mutableStateOf(prefs.getString("rules", Rules.DEFAULT) ?: Rules.DEFAULT) }
         var rate by remember { mutableStateOf("Measuring…") }
         val active = status != "Stopped"
-        LaunchedEffect(page) {
+        LaunchedEffect(page,active) {
             if (page != "Home" || !NativeCore.available) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var rx=TrafficStats.getTotalRxBytes(); var tx=TrafficStats.getTotalTxBytes(); var at=SystemClock.elapsedRealtime()
             while (true) {
                 delay(2000)
                 val nr=TrafficStats.getTotalRxBytes(); val nt=TrafficStats.getTotalTxBytes(); val now=SystemClock.elapsedRealtime()
-                val result=NativeCore.rate(nr,nt,now,rx,tx,at,active)
+                val cm=getSystemService(ConnectivityManager::class.java)
+                val caps=cm.getNetworkCapabilities(cm.activeNetwork)
+                val result=NativeCore.rate(nr,nt,now,rx,tx,at,caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)
+                networkSummary=cm.allNetworks.mapNotNull { n -> cm.getNetworkCapabilities(n)?.let { c ->
+                    val name=when { c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)->"VPN";c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->"Wi-Fi";c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->"Mobile";c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)->"Ethernet";else->"Other" }
+                    name+if(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))" validated" else " unvalidated"
+                }}.distinct().joinToString(" • ").ifEmpty{"Offline"}
                 rate=if(result==null) "Unavailable" else "%.2f ↓ / %.2f ↑ Mbps".format(result[0]/1e6,result[1]/1e6)
                 rx=nr;tx=nt;at=now
             }
+        }
         }
         BackHandlerCompat(page != "Home") { page = if(page=="Settings") "Home" else "Settings" }
         Scaffold(
@@ -90,22 +114,62 @@ class MainActivity : ComponentActivity() {
                     "Home" -> {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Text(status,style=MaterialTheme.typography.titleLarge)
-                            Text("DNS-only protection • Rust engine " + if(NativeCore.available) "loaded" else "unavailable")
+                            Text((if(mode==ProtectionMode.DNS)"DNS filtering" else "Selected-app firewall")+" • Rust engine "+if(NativeCore.available)"loaded" else "unavailable")
                             Text("ADB integration not enabled")
-                            Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available){Text(if(active)"Stop" else "Start DNS filtering")}
-                            Text("Uses Google DNS over HTTPS. Apps with their own DNS or Private DNS may bypass filtering. Not a full traffic firewall.")
+                            Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available){Text(if(active)"Stop" else "Start protection")}
+                            Text(if(mode==ProtectionMode.DNS) "Resolver: "+resolver.title+". Private DNS and app-owned resolvers may bypass filtering." else "Selected apps: "+selected.size+". Blocks all routed traffic for those apps while active; other apps are unaffected.")
                         } }
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
                             Text("Device traffic estimate",style=MaterialTheme.typography.titleMedium);Text(rate)
-                            Text("Allowed: " + allowed + "   Blocked: " + blocked + "   Failed: " + failed)
+                            Text(networkSummary)
+                            Text("Allowed: "+allowed+"   DNS blocked: "+blocked+"   Failed: "+failed)
+                            Text("Cache hits: "+cached+"   Packets denied: "+dropped)
                         } }
-                        Text("Full tunnel, app firewall and network bonding are not enabled in this build.")
+                        Text("DNS filtering and selected-app blocking are separate modes. Full forwarding and bonding are not enabled.")
                     }
                     "Settings" -> {
+                        TextButton(onClick={page="Protection"}){Text("Protection mode")}
                         TextButton(onClick={page="DNS rules"}){Text("DNS rules")}
+                        TextButton(onClick={page="Blocked apps"}){Text("Blocked apps")}
+                        TextButton(onClick={page="Resolver"}){Text("Encrypted DNS resolver")}
                         HorizontalDivider()
                         TextButton(onClick={page="Logs"}){Text("Logs")}
                         TextButton(onClick={page="Updates"}){Text("About & updates")}
+                    }
+                    "Protection" -> {
+                        Text("Stop protection before changing modes. Android allows one VPN at a time.")
+                        ProtectionMode.entries.forEach { item ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                RadioButton(selected=mode==item,enabled=!active,onClick={mode=item;prefs.edit().putString("mode",item.name).apply()})
+                                Text(if(item==ProtectionMode.DNS)"DNS filtering" else "Block selected apps")
+                            }
+                        }
+                    }
+                    "Resolver" -> {
+                        Text("DNS questions not blocked locally are sent to the selected provider over HTTPS. Stop protection to change.")
+                        Resolver.entries.forEach { item ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                RadioButton(selected=resolver==item,enabled=!active,onClick={resolver=item;prefs.edit().putString("resolver",item.name).apply()})
+                                Text(item.title)
+                            }
+                        }
+                    }
+                    "Blocked apps" -> {
+                        Text("Choose apps to disconnect completely in app-block mode. Stop protection before editing. Only launcher-visible apps are listed.")
+                        val apps=remember {
+                            packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
+                                .filter{it.activityInfo.packageName!=packageName}.distinctBy{it.activityInfo.packageName}
+                                .map{it.activityInfo.packageName to it.loadLabel(packageManager).toString()}.sortedBy{it.second.lowercase()}
+                        }
+                        apps.forEach { (pkg,label) ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Checkbox(checked=pkg in selected,enabled=!active,onCheckedChange={checked->
+                                    val next=AppSelection.sanitize(if(checked)selected+pkg else selected-pkg,packageName)
+                                    selected=next;prefs.edit().putStringSet("blockedApps",next).apply()
+                                })
+                                Column { Text(label);Text(pkg,style=MaterialTheme.typography.bodySmall) }
+                            }
+                        }
                     }
                     "DNS rules" -> {
                         Text("One domain per line. Matching subdomains are blocked. Stop filtering before changing rules.")

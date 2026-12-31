@@ -1,5 +1,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod dns;
+mod cache;
+use std::sync::{Mutex,OnceLock};
+static CACHE:OnceLock<Mutex<(i64,cache::Cache)>>=OnceLock::new();
+fn cache()->&'static Mutex<(i64,cache::Cache)>{CACHE.get_or_init(||Mutex::new((0,cache::Cache::default())))}
 mod packet;
 pub mod policy;
 use jni::{JNIEnv, objects::{JByteArray,JClass,JString}, sys::jbyteArray};
@@ -30,7 +34,7 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_reply(mut env: JNIEnv, 
     let a=env.convert_byte_array(raw).ok();
     let b=env.convert_byte_array(answer).ok();
     let result=a.as_deref().and_then(packet::parse).zip(b.as_deref()).and_then(|(p,a)| {
-        if dns::matches(p.payload,a) { packet::reply(&p,a) } else { None }
+        if dns::matches(p.payload,a) { packet::reply(&p,a).or_else(||dns::truncated(p.payload).and_then(|r|packet::reply(&p,&r))) } else { None }
     });
     output(&mut env,result)
 }
@@ -42,4 +46,22 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_rate(mut env: JNIEnv, _
         if let Ok(a)=env.new_double_array(2) { if env.set_double_array_region(&a,0,&[down_bps,up_bps]).is_ok(){return a.into_raw();} }
         null_mut()
     }, _ => null_mut() }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cacheReset(_:JNIEnv,_:JClass,session:i64){
+    if let Ok(mut c)=cache().lock(){c.0=session;c.1.clear();}
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cacheGet(mut env:JNIEnv,_:JClass,session:i64,q:JByteArray,now:i64)->jbyteArray{
+    let q=env.convert_byte_array(q).ok();
+    let data=if now>=0 { q.and_then(|q|cache().lock().ok().and_then(|mut c|if c.0==session{c.1.get(&q,now as u64)}else{None})) }else{None};
+    output(&mut env,data)
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cachePut(env:JNIEnv,_:JClass,session:i64,q:JByteArray,a:JByteArray,now:i64){
+    if now<0{return;}
+    if let (Ok(q),Ok(a),Ok(mut c))=(env.convert_byte_array(q),env.convert_byte_array(a),cache().lock()){
+        if c.0==session{c.1.put(&q,&a,now as u64);}
+    }
 }

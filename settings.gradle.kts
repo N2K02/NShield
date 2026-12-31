@@ -8,7 +8,7 @@ dependencyResolutionManagement {
         listOf("n2k02theme" to "theme", "n2k02updater" to "updater").forEach { (repo, artifact) ->
             maven {
                 url = uri("https://maven.pkg.github.com/N2K02/" + repo)
-                credentials { username = "N2K02"; password = token }
+                credentials { username = providers.environmentVariable("N2K02_PACKAGES_USER").orNull ?: "N2K02"; password = token }
                 content { includeModule("dev.n2k02", artifact) }
             }
         }

@@ -1,5 +1,5 @@
 //! Strict uncompressed single-question DNS query handling; no packet-derived allocation above 255 bytes.
-fn question(p:&[u8]) -> Option<(String,usize)> {
+pub(crate) fn question(p:&[u8]) -> Option<(String,usize)> {
     if p.len()<17 || p.len()>4096 || p[4..6]!=[0,1] {return None;}
     let mut pos=12; let mut name=String::new();
     loop {
@@ -12,6 +12,9 @@ fn question(p:&[u8]) -> Option<(String,usize)> {
     }
     if name.is_empty() || pos+4>p.len() {return None;}
     Some((name,pos+4))
+}
+pub fn truncated(q:&[u8])->Option<Vec<u8>>{
+    let mut r=error(q,2)?;r[2]|=2;r[3]&=0xf0;Some(r)
 }
 pub fn valid_query(p:&[u8])->bool {p.len()>=12 && p[2]&0xf8==0 && p[6..10]==[0,0,0,0] && question(p).is_some()}
 pub fn blocked(p:&[u8],rules:&str)->bool {

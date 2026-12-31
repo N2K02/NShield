@@ -35,6 +35,7 @@ jobs:
       !startsWith(github.event.pull_request.head.ref, 'dependabot/')
     permissions:
       contents: write
+      packages: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -157,7 +158,12 @@ jobs:
       - name: Build APK
         env:
           SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
-          N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN }}
+          N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
+          N2K02_PACKAGES_USER: ${{ secrets.N2K02_PACKAGES_TOKEN && 'N2K02' || github.actor }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
@@ -171,7 +177,14 @@ jobs:
           # New app: use its own private signing identity, never another app's key.
           BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/"* | sort -V | tail -1)
           OUT="${APK_NAME:-$APP-$VERSION}.apk"
-          if [ -z "$SIGNING_PASSPHRASE" ] || [ ! -f signing/keys.tar.enc ]; then
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
+            K=$(mktemp -d)
+            trap 'rm -rf "$K"' EXIT
+            chmod 700 "$K"
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$K/release.keystore"
+            "$BT/apksigner" sign --ks "$K/release.keystore" --ks-pass env:SIGNING_KEYSTORE_PASSWORD --ks-key-alias "$SIGNING_KEY_ALIAS" --key-pass env:SIGNING_KEY_PASSWORD --out "$OUT" "$APK_INPUT"
+            echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
+          elif [ -z "$SIGNING_PASSPHRASE" ] || [ ! -f signing/keys.tar.enc ]; then
             if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
               echo "::error::NShield signing identity must be configured before stable publication"
               exit 1

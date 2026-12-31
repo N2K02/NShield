@@ -6,4 +6,7 @@ object NativeCore {
     @JvmStatic external fun error(query: ByteArray, code: Int): ByteArray?
     @JvmStatic external fun reply(packet: ByteArray, answer: ByteArray): ByteArray?
     @JvmStatic external fun rate(rx: Long, tx: Long, now: Long, lastRx: Long, lastTx: Long, lastMs: Long, vpn: Boolean): DoubleArray?
+    @JvmStatic external fun cacheReset(session: Long)
+    @JvmStatic external fun cacheGet(session: Long, query: ByteArray, now: Long): ByteArray?
+    @JvmStatic external fun cachePut(session: Long, query: ByteArray, answer: ByteArray, now: Long)
 }
