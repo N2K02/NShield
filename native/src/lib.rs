@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod distribution;
+mod adaptive;
 use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
@@ -41,8 +42,13 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeWeighted(env:
     if env.get_array_length(&weights).ok()!=Some(ids.len() as i32){return null_mut();}
     let mut bytes=vec![0i64;ids.len()];
     if env.get_long_array_region(&weights,0,&mut bytes).is_err(){return null_mut();}
-    let result=distribution::plan_weighted(&ids,&bytes,&fixed,wifi.max(0)as u32,cell.max(0)as u32);
+    let result=adaptive::plan(&ids,&bytes,&fixed,wifi.max(0)as u32,cell.max(0)as u32);
     let Ok(out)=env.new_int_array(result.len() as i32)else{return null_mut()};
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_feedbackWeight(_:JNIEnv,_:JClass,wifi:i64,mobile:i64,intervals:i32,wifi_weight:i32,mobile_weight:i32)->i32{
+    adaptive::feedback(wifi,mobile,intervals,wifi_weight,mobile_weight)
 }

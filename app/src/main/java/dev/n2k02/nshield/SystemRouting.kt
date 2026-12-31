@@ -141,9 +141,12 @@ class SystemRouting(private val context:Context) {
             val demand=UsageDemand.read(context,byUid.keys)
             val estimate=AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
             ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
+            val learned=if(demand!=null)FeedbackStore(context).weight(active.linkDownstreamBandwidthKbps,cell)else 100
+            val wifiWeight=FeedbackPolicy.boost(estimate.wifi,learned)
+            ShieldState.log("Adaptive policy: next-session Wi-Fi weight="+learned+"%; history="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
-            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),estimate.wifi,estimate.mobile)
-                else NativeCore.distribute(uidList,fixed.toIntArray(),estimate.wifi,estimate.mobile)
+            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,estimate.mobile)
+                else NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,estimate.mobile)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
             if(ids.isEmpty()){
                 if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized "No safe dual-network split."

@@ -32,10 +32,13 @@ class NativeRoutingService:Service(){
         try{
             routing=SystemRouting(this)
             val manager=getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel("native_routing","System accelerator",NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel("native_routing","System accelerator",NotificationManager.IMPORTANCE_LOW).apply{
+                description="Optional background acceleration status. Turning off this channel does not stop the accelerator."
+                setShowBadge(false)
+            })
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
-                .setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
+                .setOnlyAlertOnce(true).setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
             check(ShieldState.status.value=="Starting native routing")
             alive=true;ShieldState.nativeActive.value=true
@@ -136,6 +139,10 @@ class NativeRoutingService:Service(){
             ShieldState.log("System route audit: "+audit.label)
             check(!audit.unhealthy){"Android routing verification failed; restoring original routing"}
             val sessionHealth=SessionHealth()
+            val feedback=FeedbackMeter()
+            val feedbackStore=FeedbackStore(this)
+            var feedbackRecorded=false
+            ShieldState.log("Multipath capability: "+withContext(Dispatchers.IO){MultipathCapability.status()})
             var nextProbe=SystemClock.elapsedRealtime()+60_000
             var failedChecks=0
             var nextAudit=SystemClock.elapsedRealtime()+if(audit==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
@@ -199,6 +206,15 @@ class NativeRoutingService:Service(){
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
                 val paired=evidence.sample(if(both)samples.first else null,if(both)samples.second else null)
                 if(paired!=null){observedIntervals++;if(paired.bothObserved)pairedIntervals++}
+                val window=feedback.sample(paired,both&&failedChecks==0&&ShieldState.frameworkAudit.value==RoutingAuditResult.CELLULAR&&ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true)
+                if(window!=null&&!feedbackRecorded&&w!=null&&m!=null){
+                    val wc=w.caps?.linkDownstreamBandwidthKbps?:0;val mc=m.caps?.linkDownstreamBandwidthKbps?:0
+                    if(wc>0&&mc>0&&UsageDemand.allowed(this)){
+                        val weights=AdaptiveCapacity.estimate(wc,mc,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
+                        val hint=NativeCore.feedbackWeight(window.wifi,window.mobile,window.intervals,weights.wifi,weights.mobile)
+                        if(hint>100){feedbackStore.record(wc,mc,hint);feedbackRecorded=true;ShieldState.log("Adaptive feedback: Wi-Fi weight hint="+hint+"% for next session; live routes unchanged")}
+                    }
+                }
                 ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
                 val previous=ShieldState.linkActivity.value
                 val current=activity.sample(if(both)wt?.totalBytes else null,if(both)mt?.totalBytes else null,SystemClock.elapsedRealtime())
