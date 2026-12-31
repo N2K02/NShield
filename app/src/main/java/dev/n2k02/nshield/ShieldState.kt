@@ -33,7 +33,7 @@ object ShieldState {
         val safe=message.take(240)
         logs.value = (listOf(safe) + logs.value).take(100)
         runCatching { android.util.Log.i("NShield",safe) }
-        if(safe.contains("failed",true)||safe.contains("unavailable",true)||safe.contains("before starting",true)||safe.contains("requires",true)||safe.contains("Select apps",true)||safe.contains("No validated",true)||safe.contains("exited",true)) notice.value=safe
+        if(!safe.startsWith("System route audit:")&&!safe.startsWith("Route audit:")&&(safe.contains("failed",true)||safe.contains("unavailable",true)||safe.contains("before starting",true)||safe.contains("requires",true)||safe.contains("Select apps",true)||safe.contains("No validated",true)||safe.contains("exited",true))) notice.value=safe
     }
 }
 object Rules {

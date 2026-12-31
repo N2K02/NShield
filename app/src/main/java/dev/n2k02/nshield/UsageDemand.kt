@@ -51,17 +51,20 @@ internal object RouteAssignments{
 }
 internal data class LinkActivity(val label:String,val bothObserved:Boolean)
 internal class LinkActivityMeter{
+    private val wifiWindow=ArrayDeque<Pair<Long,Long>>()
+    private val mobileWindow=ArrayDeque<Pair<Long,Long>>()
     private var lastWifi:Long?=null
     private var lastMobile:Long?=null
-    private var wifiAt:Long?=null
-    private var mobileAt:Long?=null
     fun sample(wifi:Long?,mobile:Long?,now:Long):LinkActivity{
         val w=lastWifi;val m=lastMobile
-        if(wifi==null||w==null||wifi<w)wifiAt=null else if(wifi-w>=32768)wifiAt=now
-        if(mobile==null||m==null||mobile<m)mobileAt=null else if(mobile-m>=32768)mobileAt=now
+        fun observed(window:ArrayDeque<Pair<Long,Long>>,prev:Long?,next:Long?):Boolean{
+            if(prev==null||next==null||next<prev)window.clear()
+            else if(next>prev)window.addLast(now to (next-prev))
+            while(window.isNotEmpty()&&(now-window.first().first>10_000||window.size>64))window.removeFirst()
+            return window.sumOf{it.second.coerceAtMost(32768)}>=32768
+        }
+        val wa=observed(wifiWindow,w,wifi);val ma=observed(mobileWindow,m,mobile)
         lastWifi=wifi;lastMobile=mobile
-        val wa=wifiAt?.let{now-it in 0..10_000}==true
-        val ma=mobileAt?.let{now-it in 0..10_000}==true
         return LinkActivity(when{
             wifi==null||mobile==null->"Interface counters unavailable"
             wa&&ma->"Traffic observed on both links"

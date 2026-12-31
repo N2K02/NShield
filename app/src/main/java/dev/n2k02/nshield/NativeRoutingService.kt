@@ -27,7 +27,7 @@ class NativeRoutingService:Service(){
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action=="stop"){requestStop();return START_NOT_STICKY}
-        if(intent?.action !in setOf("automatic","manual")){stopSelf();return START_NOT_STICKY}
+        if(intent?.action!="automatic"){stopSelf();return START_NOT_STICKY}
         if(job!=null)return START_NOT_STICKY
         try{
             routing=SystemRouting(this)
@@ -47,8 +47,7 @@ class NativeRoutingService:Service(){
             Shizuku.addBinderDeadListener(death)
             request(NetworkCapabilities.TRANSPORT_WIFI)
             request(NetworkCapabilities.TRANSPORT_CELLULAR)
-            val manual=intent?.action=="manual"
-            job=scope.launch(start=CoroutineStart.UNDISPATCHED){session(manual)}
+            job=scope.launch(start=CoroutineStart.UNDISPATCHED){session()}
         }catch(e:Exception){
             ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName);stopSelf()
         }
@@ -81,7 +80,7 @@ class NativeRoutingService:Service(){
         ShieldState.wifiReady.value=w!=null;ShieldState.mobileReady.value=m!=null
         if(changed)ShieldState.log("System links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
     }
-    private suspend fun session(manual:Boolean){
+    private suspend fun session(){
         val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter()
         try{
             val deadline=SystemClock.elapsedRealtime()+25_000
@@ -109,11 +108,10 @@ class NativeRoutingService:Service(){
             ShieldState.internetHealth.value="Both physical links reachable"
             val prefs=getSharedPreferences("shield",Context.MODE_PRIVATE)
             val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
-            val selected=prefs.getStringSet("mobileApps",emptySet())?.toSet()?:emptySet()
             // NonCancellable ensures journal ownership is recorded even when Stop
             // arrives during the settings write. No other UI writer is enabled.
             val result=withContext(NonCancellable+Dispatchers.IO){
-                if(!routing.pending){val result=if(manual)routing.apply(selected,excluded,true)else routing.applyAutomatic(excluded,true)
+                if(!routing.pending){val result=routing.applyAutomatic(excluded,true)
                     ownJournal=routing.pending;result}
                 else "Existing policy requires restore."
             }
@@ -136,11 +134,12 @@ class NativeRoutingService:Service(){
             var lastGood=SystemClock.elapsedRealtime()
             var nextProbe=0L
             var failedChecks=0
-            var nextAudit=SystemClock.elapsedRealtime()+90_000
+            var nextAudit=SystemClock.elapsedRealtime()+if(audit==RoutingAuditResult.UNAVAILABLE)300_000 else 90_000
             var auditedMobile=mobileBefore
             var auditedWifi=wifiBefore
             var failedAudits=0
             var nextPolicyCheck=0L
+            var nextSummary=0L
             while(currentCoroutineContext().isActive){
                 if(hasVpn())error("Another VPN became active")
                 val now=SystemClock.elapsedRealtime()
@@ -181,7 +180,7 @@ class NativeRoutingService:Service(){
                         ShieldState.log("System route audit: "+currentAudit.label)
                         if(failedAudits>=2)error("Android routing verification failed; restoring original routing")
                         auditedMobile=m.network;auditedWifi=w.network
-                        nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else 90_000
+                        nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else if(currentAudit==RoutingAuditResult.UNAVAILABLE)300_000 else 90_000
                     }
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
@@ -191,6 +190,10 @@ class NativeRoutingService:Service(){
                 val current=activity.sample(wt?.let{it.rxBytes+it.txBytes},mt?.let{it.rxBytes+it.txBytes},SystemClock.elapsedRealtime())
                 ShieldState.linkActivity.value=current
                 if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
+                if(SystemClock.elapsedRealtime()>=nextSummary){
+                    ShieldState.log("System traffic summary: wifi="+(wt?.let{it.rxBytes+it.txBytes}?:-1)+" mobile="+(mt?.let{it.rxBytes+it.txBytes}?:-1)+" bytes; "+current.label)
+                    nextSummary=SystemClock.elapsedRealtime()+30_000
+                }
                 delay(1000)
             }
         }catch(e:CancellationException){throw e}

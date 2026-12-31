@@ -116,7 +116,7 @@ class SystemRouting(private val context:Context) {
     @Synchronized fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String {
         if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
         if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before starting."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield before starting."
         if(!NativeCore.available)return "Native planner unavailable."
         return try{
             val cm=context.getSystemService(ConnectivityManager::class.java)
@@ -136,8 +136,7 @@ class SystemRouting(private val context:Context) {
             val existing=UidPreference.parse(before)?:return "Existing policy could not be safely parsed."
             val fixed=existing.intersect(byUid.keys)
             if(fixed.size==byUid.size)return "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
-            val usageEnabled=context.getSharedPreferences("shield",Context.MODE_PRIVATE).getBoolean("usageAware",false)
-            val demand=if(usageEnabled)UsageDemand.read(context,byUid.keys)else null
+            val demand=UsageDemand.read(context,byUid.keys)
             val uidList=byUid.keys.toIntArray()
             val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
                 else NativeCore.distribute(uidList,fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
@@ -159,7 +158,7 @@ class SystemRouting(private val context:Context) {
     @Synchronized fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String {
         if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
         if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before applying."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield before applying."
         val filtered=selected-excluded-context.packageName
         val ids=selectionUids(filtered)
         if(ids.isEmpty()||ids.size!=filtered.size)return "Select supported, installed apps with unique UIDs."

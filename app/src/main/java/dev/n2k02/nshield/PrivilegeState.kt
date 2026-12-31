@@ -25,7 +25,7 @@ internal data class PrivilegeState(val connection:ShellConnection,val writeGrant
         SetupAction.CONNECT->"Start Shizuku or LocalADB, then return here."
         SetupAction.AUTHORIZE->"Allow NShield to connect to Shizuku."
         SetupAction.GRANT->"Grant access to save and restore system network preferences."
-        SetupAction.GRANT_UNAVAILABLE->"The connected shell cannot grant this permission. Local VPN mode is still available."
+        SetupAction.GRANT_UNAVAILABLE->"The connected shell cannot grant this permission."
         SetupAction.READY->"All required permissions are granted. No further action needed."
     }
 }

@@ -29,6 +29,7 @@ class NetworkGrantService : Binder() {
             val mobileId=data.readInt()
             val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","3","connectivity","--short"),131072)
             val result=dump?.let{RoutingAuditParser.parse(it,expected,mobileId)}?:RoutingAuditResult.UNAVAILABLE
+            if(result==RoutingAuditResult.UNAVAILABLE)android.util.Log.i("NShield","Route audit detail: "+when{dump==null->"framework dump failed";!dump.contains("Current network preferences:")->"preferences section absent";!dump.contains("Current Networks:")->"incomplete dump";!dump.contains("Mobile data preferred UIDs:")->"UID preference section absent";else->"unrecognized route format"})
             reply?.writeNoException();reply?.writeInt(result.ordinal);return true
         }
         val process=ProcessBuilder("/system/bin/pm","grant","--user","0",

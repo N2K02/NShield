@@ -56,19 +56,19 @@ internal object RoutingAudit {
         }
         return try{
             Shizuku.bindUserService(args,connection)
-            val binder=withTimeoutOrNull(3500){pending.await()}?:return RoutingAuditResult.UNAVAILABLE
+            val binder=withTimeoutOrNull(8000){pending.await()}?:run{ShieldState.log("Route audit: service bind timeout");return RoutingAuditResult.UNAVAILABLE}
             withContext(Dispatchers.IO){
                 val data=Parcel.obtain();val reply=Parcel.obtain()
                 try{
                     data.writeInterfaceToken(NetworkGrantService.DESCRIPTOR)
                     data.writeIntArray(expected.sorted().toIntArray());data.writeInt(mobileId)
-                    if(!binder.transact(NetworkGrantService.AUDIT,data,reply,0))return@withContext RoutingAuditResult.UNAVAILABLE
+                    if(!binder.transact(NetworkGrantService.AUDIT,data,reply,0)){ShieldState.log("Route audit: unsupported transaction");return@withContext RoutingAuditResult.UNAVAILABLE}
                     reply.readException()
                     RoutingAuditResult.entries.getOrNull(reply.readInt())?:RoutingAuditResult.UNAVAILABLE
                 }finally{data.recycle();reply.recycle()}
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(_:Exception){RoutingAuditResult.UNAVAILABLE}
+        catch(e:Exception){ShieldState.log("Route audit: "+e.javaClass.simpleName);RoutingAuditResult.UNAVAILABLE}
         finally{runCatching{Shizuku.unbindUserService(args,connection,true)}}
     }
 }
