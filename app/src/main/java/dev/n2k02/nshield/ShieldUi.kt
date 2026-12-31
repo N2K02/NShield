@@ -163,7 +163,7 @@ internal fun AppPicker(title:String,description:String,query:String,onQuery:(Str
 }
 
 @Composable
-private fun AppIcon(app:InstalledApp){
+internal fun AppIcon(app:InstalledApp){
     val context=LocalContext.current
     val px=with(LocalDensity.current){40.dp.roundToPx()}.coerceIn(32,128)
     val bitmap by produceState<ImageBitmap?>(null,app.pkg,app.present,px){

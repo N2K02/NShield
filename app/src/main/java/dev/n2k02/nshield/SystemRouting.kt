@@ -149,7 +149,7 @@ class SystemRouting(private val context:Context) {
             if(read()!=before)return "System preference changed externally; retry."
             val result=apply(selected,excluded,managed)
             if(pending&&journalMatches()){
-                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true)
+                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size))
             }
             if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Cellular capacity unknown: equal-weight plan." else "Weighted by Android link estimates.")
@@ -175,7 +175,9 @@ class SystemRouting(private val context:Context) {
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return "Write or verification failed. Use Restore to resolve the saved journal."
             }
-            ShieldState.routePlan.value=RoutePlan(ids.size,-1,"Manual preference",true)
+            val existing=UidPreference.parse(before).orEmpty()
+            val byUid=filtered.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
+            ShieldState.routePlan.value=RoutePlan(ids.size,-1,"Manual preference",true,RouteAssignments.build(byUid,ids,existing,null))
             "System preference saved for "+ids.size+" apps; verify actual traffic on device."
         }catch(_:Exception){"System rejected the setting. Check Restore if a journal exists."}
     }

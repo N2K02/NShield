@@ -40,7 +40,15 @@ internal object UsageDemand {
         }.getOrNull()
     }
 }
-internal data class RoutePlan(val mobile:Int,val defaultRoute:Int,val method:String,val settingsVerified:Boolean)
+internal enum class RoutePreference { MOBILE, DEFAULT, EXISTING_MOBILE }
+internal data class RouteApp(val pkg:String,val preference:RoutePreference,val recentBytes:Long?)
+internal data class RoutePlan(val mobile:Int,val defaultRoute:Int,val method:String,val settingsVerified:Boolean,val apps:List<RouteApp> = emptyList())
+internal object RouteAssignments{
+    fun build(packages:Map<Int,String>,added:Set<Int>,existing:Set<Int>,usage:Map<Int,Long>?):List<RouteApp> =
+        packages.map{(uid,pkg)->
+            RouteApp(pkg,when(uid){in existing->RoutePreference.EXISTING_MOBILE;in added->RoutePreference.MOBILE;else->RoutePreference.DEFAULT},usage?.let{it[uid]?:0L})
+        }.sortedBy{it.pkg}
+}
 internal data class LinkActivity(val label:String,val bothObserved:Boolean)
 internal class LinkActivityMeter{
     private var lastWifi:Long?=null

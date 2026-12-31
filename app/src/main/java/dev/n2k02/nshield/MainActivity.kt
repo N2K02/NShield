@@ -241,7 +241,7 @@ class MainActivity : ComponentActivity() {
         Scaffold(
             snackbarHost={SnackbarHost(snackbar)},
             topBar = { TopAppBar(title = { Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-                Icon(when(page){"Home"->Icons.Rounded.Home;"Settings"->Icons.Rounded.Settings;"Updates"->Icons.Rounded.SystemUpdate;"Networks"->Icons.Rounded.Wifi;"System routing"->Icons.Rounded.Speed;"Excluded apps"->Icons.Rounded.Apps;"Blocked apps"->Icons.Rounded.Block;"Mobile apps"->Icons.Rounded.SignalCellularAlt;"Resolver","DNS rules"->Icons.Rounded.Dns;"Privileges"->Icons.Rounded.VpnKey;else->Icons.Rounded.Security},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"Settings"->Icons.Rounded.Settings;"Updates"->Icons.Rounded.SystemUpdate;"Networks"->Icons.Rounded.Wifi;"System routing"->Icons.Rounded.Speed;"Excluded apps"->Icons.Rounded.Apps;"Blocked apps"->Icons.Rounded.Block;"Mobile apps"->Icons.Rounded.SignalCellularAlt;"App routes"->Icons.Rounded.SwapHoriz;"Resolver","DNS rules"->Icons.Rounded.Dns;"Privileges"->Icons.Rounded.VpnKey;else->Icons.Rounded.Security},null)
                 Spacer(Modifier.width(8.dp)); Text(page,modifier=Modifier.weight(1f),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis); Spacer(Modifier.width(8.dp)); Icon(Icons.Rounded.Security,null); Spacer(Modifier.width(4.dp)); Text("NShield")
             } }) },
             bottomBar = { NavigationBar {
@@ -253,6 +253,8 @@ class MainActivity : ComponentActivity() {
             if(page=="Updates") {
                 val experimental by LiveUpdater.experimentalEnabled.collectAsState()
                 N2K02UpdatePage(controller=LiveUpdater.controller, installGuard=LiveUpdater.installGuard, modifier=Modifier.padding(pad), experimentalEnabled=experimental, onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
+            } else if(page=="App routes"){
+                RouteAppsPage(routePlan,Modifier.padding(pad))
             } else if(page in setOf("Excluded apps","Blocked apps","Mobile apps")){
                 val excluding=page=="Excluded apps";val mobile=page=="Mobile apps"
                 val saved=if(excluding)excluded else if(mobile)mobileApps else selected
@@ -311,6 +313,7 @@ class MainActivity : ComponentActivity() {
                                     ValueTile("Mobile-preferred apps",plan.mobile.toString())
                                     if(plan.defaultRoute>=0)ValueTile("Default-route apps",plan.defaultRoute.toString())
                                     ValueTile("Planning method",plan.method)
+                                    SettingsTile(Icons.Rounded.Apps,"View app routes","See assigned preferences and available recent usage",{page="App routes"})
                                 }
                             }
                         }
@@ -337,6 +340,7 @@ class MainActivity : ComponentActivity() {
                             SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} apps bypass NShield",{appSearch="";page="Excluded apps"})
                             SettingsTile(Icons.Rounded.Speed,"System routing","Alternative no-VPN app distribution",{page="System routing"})
                             SettingsTile(Icons.Rounded.SignalCellularAlt,"Mobile-preferred apps","Manual system routing selection",{appSearch="";page="Mobile apps"})
+                            if(routePlan!=null)SettingsTile(Icons.Rounded.SwapHoriz,"App routes","Current routing plan",{page="App routes"})
                         }
                         SectionHeading("Optional protection")
                         SettingsGroup{
