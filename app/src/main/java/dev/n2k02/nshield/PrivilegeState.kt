@@ -2,7 +2,7 @@ package dev.n2k02.nshield
 internal enum class ShellConnection { OFFLINE, UNSUPPORTED, UNAUTHORIZED, AUTHORIZED }
 internal enum class SetupAction { UNAVAILABLE, CONNECT, AUTHORIZE, GRANT, GRANT_UNAVAILABLE, READY }
 internal data class ShellGrant(val name:String,val granted:Boolean?)
-internal data class PrivilegeState(val connection:ShellConnection,val writeGranted:Boolean,val supported:Boolean,val grants:List<ShellGrant> = emptyList()){
+internal data class PrivilegeState(val connection:ShellConnection,val writeGranted:Boolean,val supported:Boolean,val grants:List<ShellGrant> = emptyList(),val usageGranted:Boolean=false){
     val action:SetupAction get()=when{
         !supported||connection==ShellConnection.UNSUPPORTED->SetupAction.UNAVAILABLE
         connection==ShellConnection.OFFLINE->SetupAction.CONNECT
@@ -11,6 +11,8 @@ internal data class PrivilegeState(val connection:ShellConnection,val writeGrant
         grants.any{it.name=="WRITE_SECURE_SETTINGS"&&it.granted==false}->SetupAction.GRANT_UNAVAILABLE
         else->SetupAction.GRANT
     }
+    val serverOnline get()=connection!=ShellConnection.OFFLINE
+    val shellAuthorized get()=connection==ShellConnection.AUTHORIZED
     val ready get()=action==SetupAction.READY
     val title get()=when(action){
         SetupAction.UNAVAILABLE->"System mode unavailable"

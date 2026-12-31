@@ -61,7 +61,7 @@ object PrivilegeAudit {
                 else->null
             })
         }else emptyList()
-        return PrivilegeState(connection,canWrite(c),Build.VERSION.SDK_INT>=33&&Process.myUid() in 10000..19999,grants)
+        return PrivilegeState(connection,canWrite(c),Build.VERSION.SDK_INT>=33&&Process.myUid() in 10000..19999,grants,UsageDemand.allowed(c))
     }
     fun request(){if(Shizuku.pingBinder()&&Shizuku.getUid()==2000&&!authorized())Shizuku.requestPermission(710)}
     fun canWrite(c:Context)=c.checkSelfPermission(WRITE)==PackageManager.PERMISSION_GRANTED
@@ -139,9 +139,11 @@ class SystemRouting(private val context:Context) {
             val fixed=existing.intersect(byUid.keys)
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val demand=UsageDemand.read(context,byUid.keys)
+            val estimate=AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
+            ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
-            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
-                else NativeCore.distribute(uidList,fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
+            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),estimate.wifi,estimate.mobile)
+                else NativeCore.distribute(uidList,fixed.toIntArray(),estimate.wifi,estimate.mobile)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
             if(ids.isEmpty()){
                 if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized "No safe dual-network split."
@@ -160,7 +162,7 @@ class SystemRouting(private val context:Context) {
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size))
             }
-            if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Cellular capacity unknown: equal-weight plan." else "Weighted by Android link estimates.")
+            if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Capacity unknown: Wi-Fi-first plan." else "Weighted by link estimates and Wi-Fi preference.")
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }

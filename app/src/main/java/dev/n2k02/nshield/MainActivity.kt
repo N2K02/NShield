@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
         val needsStop=StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
+        LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku"}
         LaunchedEffect(Unit){
             if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
                 busy=true
@@ -129,7 +130,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(page,refresh){
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
                 permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
-                if(page=="Permissions")while(true){
+                if(page=="Shizuku")while(true){
                     delay(3000);permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
                 }
             }
@@ -148,7 +149,7 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Permissions"->Icons.Rounded.VpnKey;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
                 Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
@@ -172,22 +173,19 @@ class MainActivity : ComponentActivity() {
                         "Settings"->{
                             SettingsGroup{
                                 SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} selected",{query="";page="Excluded apps"})
-                                SettingsTile(Icons.Rounded.VpnKey,"Permissions",if(ready)"Ready" else permission?.title?:"Checking",{page="Permissions"})
+                                SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
                         }
-                        "Permissions"->{
-                            InfoCard(Icons.Rounded.VpnKey,permission?.title?:"Checking permissions",permission?.detail?:"Reading current authorization.")
-                            when(permission?.action){
-                                SetupAction.READY->Button(onClick={page="Home"},modifier=Modifier.fillMaxWidth()){Text("Done")}
-                                SetupAction.AUTHORIZE->Button(enabled=!busy,onClick={runCatching{PrivilegeAudit.request()};refresh++},modifier=Modifier.fillMaxWidth()){Text("Authorize Shizuku")}
-                                SetupAction.GRANT->Button(enabled=!busy,onClick={scope.launch{
+                        "Shizuku"->{
+                            ShizukuSettingsPage(permission,busy,
+                                onRefresh={refresh++},
+                                onAuthorize={runCatching{PrivilegeAudit.request()};refresh++},
+                                onGrant={scope.launch{
                                     busy=true
                                     try{val granted=PrivilegeAudit.grant(this@MainActivity);ShieldState.notice.value=if(granted)"Permission granted" else "Permission grant failed";refresh++}
                                     finally{busy=false}
-                                }},modifier=Modifier.fillMaxWidth()){Text(if(busy)"Granting…" else "Grant permission")}
-                                else->OutlinedButton(onClick={refresh++},modifier=Modifier.fillMaxWidth()){Text("Refresh")}
-                            }
+                                }})
                         }
                         else->{
                             val both=wifi&&mobile
@@ -203,7 +201,7 @@ class MainActivity : ComponentActivity() {
                                     Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(if(wt==null||mt==null)"— Mbps" else TrafficMetrics.speed(rate),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Observed device traffic",style=MaterialTheme.typography.labelMedium)
-                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Permissions"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
                                         Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
                                     }
