@@ -4,3 +4,5 @@ NShield is a rootless, system-routing-only Android internet accelerator. It uses
 
 ## App identity
 A simple Wi-Fi and speedometer symbol identifies the accelerator. Adaptive launcher icons include a monochrome layer for Android 13+ themed icons, with a dedicated transparent white 24 dp notification vector and matching Material 3 in-app symbol. All artwork is resolution-independent Android vector resources.
+
+Routing journal operations share one process-wide lock. An existing valid two-link preference can be monitored without rewriting it. A matching orphan journal is restored on app launch. Sustained loss of default Wi-Fi or mobile restores normal routing. Passive interface-rate arithmetic uses the shared NetworkCore library, with a local fallback. No repeated UID reassignment while apps are using sockets.

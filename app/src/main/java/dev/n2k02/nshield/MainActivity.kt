@@ -104,6 +104,13 @@ class MainActivity : ComponentActivity() {
         val needsStop=StopPolicy.needsStop(status,active,false,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
+        LaunchedEffect(Unit){
+            if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.forwardActive.value,ShieldState.status.value)){
+                busy=true
+                try{val result=withContext(Dispatchers.IO){routing.restore()};pending=routing.pending;ShieldState.log(result);ShieldState.notice.value=result}
+                finally{busy=false}
+            }
+        }
         LaunchedEffect(notice){if(notice.isNotEmpty()){snackbar.showSnackbar(notice);if(ShieldState.notice.value==notice)ShieldState.notice.value=""}}
         DisposableEffect(Unit){
             val handler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -194,7 +201,7 @@ class MainActivity : ComponentActivity() {
                                         StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&activity.bothObserved->"Traffic on both connections";active&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
+                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(if(wt==null||mt==null)"— Mbps" else TrafficMetrics.speed(rate),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Permissions"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){

@@ -95,6 +95,7 @@ object PrivilegeAudit {
 }
 
 class SystemRouting(private val context:Context) {
+    private companion object { val policyLock=Any() }
     private val prefs=context.getSharedPreferences("system_routing",Context.MODE_PRIVATE)
     private val resolver=context.contentResolver
     val pending:Boolean get()=prefs.getBoolean("pending",false)
@@ -113,17 +114,17 @@ class SystemRouting(private val context:Context) {
     }
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
-    @Synchronized fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String {
-        if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
-        if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield before starting."
-        if(!NativeCore.available)return "Native planner unavailable."
-        return try{
+    fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
+        if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
+        if(pending)return@synchronized "Restore the previous system preference first."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before starting."
+        if(!NativeCore.available)return@synchronized "Native planner unavailable."
+        return@synchronized try{
             val cm=context.getSystemService(ConnectivityManager::class.java)
             val active=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
             if(active==null || !active.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return "Connect to validated Wi-Fi first, with no system VPN active."
+                !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return@synchronized "Connect to validated Wi-Fi first, with no system VPN active."
             val cell=cm.allNetworks.mapNotNull{cm.getNetworkCapabilities(it)}
                 .filter{it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
                 .maxOfOrNull{it.linkDownstreamBandwidthKbps}?:0
@@ -131,21 +132,28 @@ class SystemRouting(private val context:Context) {
             val packages=pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
                 .map{it.activityInfo.packageName}.distinct().filter{it !in excluded&&it!=context.packageName}
             val byUid=packages.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
-            if(byUid.size<2)return "At least two eligible non-excluded apps are needed."
+            if(byUid.size<2)return@synchronized "At least two eligible non-excluded apps are needed."
             val before=read()
-            val existing=UidPreference.parse(before)?:return "Existing policy could not be safely parsed."
+            val existing=UidPreference.parse(before)?:return@synchronized "Existing policy could not be safely parsed."
             val fixed=existing.intersect(byUid.keys)
-            if(fixed.size==byUid.size)return "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
+            if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val demand=UsageDemand.read(context,byUid.keys)
             val uidList=byUid.keys.toIntArray()
             val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
                 else NativeCore.distribute(uidList,fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
-            val ids=resultIds?.toSet()?:return "Native planner failed."
-            if(ids.isEmpty())return "Existing preferences already meet the initial app-count target. No change made."
-            if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return "Planner did not produce a safe two-link split."
+            val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
+            if(ids.isEmpty()){
+                if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized "No safe dual-network split."
+                if(read()!=before)return@synchronized "System preference changed externally; retry."
+                if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",true).putBoolean("absent",false).putString("before",before).putString("applied",before).commit())return@synchronized "Could not save session journal."
+                if(read()!=before){clear();return@synchronized "System preference changed externally; retry."}
+                ShieldState.routePlan.value=RoutePlan(fixed.size,byUid.size-fixed.size,"Existing Android preferences",true,RouteAssignments.build(byUid,emptySet(),fixed,demand))
+                return@synchronized "Existing two-link preferences retained; no routing write required."
+            }
+            if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return@synchronized "Planner did not produce a safe two-link split."
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
-            if(read()!=before)return "System preference changed externally; retry."
+            if(read()!=before)return@synchronized "System preference changed externally; retry."
             val result=apply(selected,excluded,managed)
             if(pending&&journalMatches()){
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
@@ -155,24 +163,25 @@ class SystemRouting(private val context:Context) {
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    @Synchronized fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String {
-        if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
-        if(pending)return "Restore the previous system preference first."
-        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield before applying."
+    fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
+        if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
+        if(pending)return@synchronized "Restore the previous system preference first."
+        if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before applying."
         val filtered=selected-excluded-context.packageName
         val ids=selectionUids(filtered)
-        if(ids.isEmpty()||ids.size!=filtered.size)return "Select supported, installed apps with unique UIDs."
+        if(ids.isEmpty()||ids.size!=filtered.size)return@synchronized "Select supported, installed apps with unique UIDs."
         val blocked=selectionUids(excluded)
-        return try{
+        return@synchronized try{
             val before=read()
-            val next=UidPreference.merge(before,ids,blocked)?:return "Existing policy could not be safely merged."
-            if(UidPreference.parse(before)==UidPreference.parse(next))return "These apps already prefer mobile data. No change made."
+            val next=UidPreference.merge(before,ids,blocked)?:return@synchronized "Existing policy could not be safely merged."
+            if(UidPreference.parse(before)==UidPreference.parse(next))return@synchronized "These apps already prefer mobile data. No change made."
             // Journal before mutation, including whether setting was absent.
-            if(!prefs.edit().putBoolean("pending",true).putBoolean("absent",before==null)
-                .putString("before",before?:"").putString("applied",next).commit())return "Could not save rollback journal."
-            if(read()!=before){clear();return "System preference changed externally; no write made."}
+            if(next.length>16384)return@synchronized "Routing preference too large."
+            if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",false).putBoolean("absent",before==null)
+                .putString("before",before?:"").putString("applied",next).commit())return@synchronized "Could not save rollback journal."
+            if(read()!=before){clear();return@synchronized "System preference changed externally; no write made."}
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
-                return "Write or verification failed. Use Restore to resolve the saved journal."
+                return@synchronized "Write or verification failed. Use Restore to resolve the saved journal."
             }
             val existing=UidPreference.parse(before).orEmpty()
             val byUid=filtered.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
@@ -180,21 +189,22 @@ class SystemRouting(private val context:Context) {
             "System preference saved for "+ids.size+" apps; verify actual traffic on device."
         }catch(_:Exception){"System rejected the setting. Check Restore if a journal exists."}
     }
-    @Synchronized fun restore():String {
-        if(!pending)return "No saved NShield system policy."
-        if(!permitted)return "Write secure settings required to restore."
-        return try{
+    fun restore():String = synchronized(policyLock) {
+        if(!pending)return@synchronized "No saved NShield system policy."
+        if(prefs.getBoolean("readOnly",false))return@synchronized if(clear())"Read-only routing session closed; existing preferences unchanged." else "Could not clear session journal."
+        if(!permitted)return@synchronized "Write secure settings required to restore."
+        return@synchronized try{
             val original=if(prefs.getBoolean("absent",false))null else prefs.getString("before","")
-            val applied=prefs.getString("applied",null)?:return "Invalid rollback journal."
+            val applied=prefs.getString("applied",null)?:return@synchronized "Invalid rollback journal."
             val current=read()
-            if(current==original){return if(clear())"Original system preference already restored." else "Original routing restored; rollback journal could not be cleared."}
-            if(!UidPreference.canRestore(current,applied))return "System policy changed externally. Refusing to overwrite it."
+            if(current==original){return@synchronized if(clear())"Original system preference already restored." else "Original routing restored; rollback journal could not be cleared."}
+            if(!UidPreference.canRestore(current,applied))return@synchronized "System policy changed externally. Refusing to overwrite it."
             if(Settings.Secure.putString(resolver,UidPreference.KEY,original)&&read()==original){
                 if(clear())"Original system preference restored." else "Original routing restored; rollback journal could not be cleared."
             }else "Restore failed; saved journal retained."
         }catch(_:Exception){"Restore failed; saved journal retained."}
     }
-    fun journalMatches():Boolean=runCatching{pending&&prefs.getString("applied",null)?.let{UidPreference.canRestore(read(),it)}==true}.getOrDefault(false)
-    internal fun expectedPolicy():Set<Int> = if(pending)UidPreference.parse(prefs.getString("applied",null))?:emptySet() else emptySet()
+    fun journalMatches():Boolean=synchronized(policyLock){runCatching{pending&&prefs.getString("applied",null)?.let{UidPreference.canRestore(read(),it)}==true}.getOrDefault(false)}
+    internal fun expectedPolicy():Set<Int> = synchronized(policyLock){if(pending)UidPreference.parse(prefs.getString("applied",null))?:emptySet() else emptySet()}
     private fun clear():Boolean=prefs.edit().clear().commit()
 }

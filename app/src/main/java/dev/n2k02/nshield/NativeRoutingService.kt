@@ -69,6 +69,9 @@ class NativeRoutingService:Service(){
         leases.add(cb)
     }
     private fun valid(l:Link?):Link?=l?.takeIf{!it.blocked&&it.caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true&&it.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
+    private fun defaultWifi()=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}?.let{
+        it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+    }==true
     private fun hasVpn()=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}==true
     private fun sample(l:Link?):InterfaceSample?{
         val name=l?.iface?:return null
@@ -88,7 +91,7 @@ class NativeRoutingService:Service(){
                 if(hasVpn())error("Existing VPN takes routing priority")
                 if(!PrivilegeAudit.authorized()||!routing.permitted)error("Shizuku authorization unavailable")
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
-                if(w!=null&&m!=null)break
+                if(w!=null&&m!=null&&defaultWifi())break
                 if(SystemClock.elapsedRealtime()>=deadline)error("Both validated networks unavailable")
                 ShieldState.status.value="Waiting for Wi-Fi and mobile"
                 delay(350)
@@ -104,7 +107,7 @@ class NativeRoutingService:Service(){
                 }
             }
             ShieldState.wifiHealth.value=healthy.first;ShieldState.mobileHealth.value=healthy.second
-            check(healthy.first.reachable&&healthy.second.reachable&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
+            check(healthy.first.reachable&&healthy.second.reachable&&defaultWifi()&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
             ShieldState.internetHealth.value="Both physical links reachable"
             val prefs=getSharedPreferences("shield",Context.MODE_PRIVATE)
             val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
@@ -131,8 +134,8 @@ class NativeRoutingService:Service(){
             ShieldState.frameworkAudit.value=audit
             ShieldState.log("System route audit: "+audit.label)
             check(!audit.unhealthy){"Android routing verification failed; restoring original routing"}
-            var lastGood=SystemClock.elapsedRealtime()
-            var nextProbe=0L
+            val sessionHealth=SessionHealth()
+            var nextProbe=SystemClock.elapsedRealtime()+30_000
             var failedChecks=0
             var nextAudit=SystemClock.elapsedRealtime()+if(audit==RoutingAuditResult.UNAVAILABLE)300_000 else 90_000
             var auditedMobile=mobileBefore
@@ -148,11 +151,11 @@ class NativeRoutingService:Service(){
                     nextPolicyCheck=now+5000
                 }
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
-                val both=w!=null&&m!=null
-                ShieldState.status.value=if(both)"System routing • both links" else "System routing • one link unavailable"
-                if(both)lastGood=SystemClock.elapsedRealtime()
-                else if(SystemClock.elapsedRealtime()-lastGood>15_000)error("Dual-network link lost; restore routing")
-                if(w!=null&&m!=null&&SystemClock.elapsedRealtime()>=nextProbe){
+                val both=w!=null&&m!=null&&defaultWifi()
+                ShieldState.status.value=if(both)"System routing active" else "Recovering network"
+                if(!both){ShieldState.internetHealth.value="Checking network recovery";nextProbe=0}
+                if(sessionHealth.expired(both,now))error("Default Wi-Fi or mobile link lost; restoring normal routing")
+                if(both&&w!=null&&m!=null&&SystemClock.elapsedRealtime()>=nextProbe){
                     val wifiNetwork=w.network;val mobileNetwork=m.network
                     val good=withContext(Dispatchers.IO){
                         coroutineScope{
@@ -187,11 +190,11 @@ class NativeRoutingService:Service(){
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
                 ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
                 val previous=ShieldState.linkActivity.value
-                val current=activity.sample(wt?.let{it.rxBytes+it.txBytes},mt?.let{it.rxBytes+it.txBytes},SystemClock.elapsedRealtime())
+                val current=activity.sample(if(both)wt?.totalBytes else null,if(both)mt?.totalBytes else null,SystemClock.elapsedRealtime())
                 ShieldState.linkActivity.value=current
                 if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
                 if(SystemClock.elapsedRealtime()>=nextSummary){
-                    ShieldState.log("System traffic summary: wifi="+(wt?.let{it.rxBytes+it.txBytes}?:-1)+" mobile="+(mt?.let{it.rxBytes+it.txBytes}?:-1)+" bytes; "+current.label)
+                    ShieldState.log("System traffic summary: wifi="+(wt?.totalBytes?:-1)+" mobile="+(mt?.totalBytes?:-1)+" bytes; "+current.label)
                     nextSummary=SystemClock.elapsedRealtime()+30_000
                 }
                 delay(1000)
@@ -217,8 +220,9 @@ class NativeRoutingService:Service(){
         ShieldState.nativeActive.value=false;ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
         ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
         ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
-        ShieldState.status.value="Stopped"
         ShieldState.internetHealth.value="Not checked"
+        ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
+        ShieldState.status.value="Stopped"
         ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
