@@ -84,6 +84,7 @@ class NativeRoutingService:Service(){
             val deadline=SystemClock.elapsedRealtime()+25_000
             while(true){
                 if(hasVpn())error("Existing VPN takes routing priority")
+                if(!PrivilegeAudit.authorized()||!routing.permitted)error("Shizuku authorization unavailable")
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
                 if(w!=null&&m!=null)break
                 if(SystemClock.elapsedRealtime()>=deadline)error("Both validated networks unavailable")
@@ -105,14 +106,15 @@ class NativeRoutingService:Service(){
             var lastGood=SystemClock.elapsedRealtime()
             while(currentCoroutineContext().isActive){
                 if(hasVpn())error("Another VPN became active")
-                if(!PrivilegeAudit.authorized()||!routing.permitted||!routing.journalMatches())error("System routing authorization or policy changed")
+                if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
                 val both=w!=null&&m!=null
                 ShieldState.status.value=if(both)"System routing • both links" else "System routing • one link unavailable"
                 if(both)lastGood=SystemClock.elapsedRealtime()
                 else if(SystemClock.elapsedRealtime()-lastGood>15_000)error("Dual-network link lost; restore routing")
-                ShieldState.nativeWifi.value=wm.sample(sample(w))
-                ShieldState.nativeMobile.value=mm.sample(sample(m))
+                val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
+                ShieldState.nativeWifi.value=wm.sample(samples.first)
+                ShieldState.nativeMobile.value=mm.sample(samples.second)
                 delay(1000)
             }
         }catch(e:CancellationException){throw e}

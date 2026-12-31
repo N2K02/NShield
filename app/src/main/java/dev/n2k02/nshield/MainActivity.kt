@@ -322,9 +322,9 @@ class MainActivity : ComponentActivity() {
                         Text("Maximum throughput • Wi-Fi + 4G/5G")
                         Text("No NShield bandwidth limit or mobile-data quota. No DNS filtering or firewall in this mode.")
                         Text("Automatic distribution uses all eligible launcher apps except exclusions. Selected apps prefer cellular; the remaining apps keep normal Wi-Fi routing. Not per-flow bonding. Android 13+ experiment; OEM support must be verified.")
-                        Text("May use paid mobile data. Preferences persist across crashes, force-stop and reboot until restored. Excluded apps are never added by NShield. Existing OS preferences are preserved.")
+                        Text("Uses paid mobile data. Stop restores original preferences. After force-stop, crash or reboot, use Restore if a journal remains. Existing OS preferences are preserved.")
                         Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
-                        Text(if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
+                        Text(if(nativeActive)"Session active • Stop restores original routing" else if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
                         Button(enabled=(nativeActive||(!active&&!systemPending&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000"))&&!systemBusy,onClick={if(nativeActive)stopShield()else startNative()}){Text(if(nativeActive)"Stop system accelerator" else "Start automatic dual-network distribution")}
                         Text("Manual selection (optional)")
                         Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={startNative(true)}){Text("Start manual app distribution")}
