@@ -25,6 +25,9 @@ import androidx.compose.ui.Alignment
 import dev.n2k02.theme.N2K02Theme
 import dev.n2k02.updater.N2K02UpdatePage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -40,6 +43,7 @@ class MainActivity : ComponentActivity() {
         catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.log("Start failed: "+e.javaClass.simpleName)}
     }
     private fun requestShield() {
+        if(SystemRouting(this).pending){ShieldState.log("Restore system routing before starting VPN");return}
         if (!NativeCore.available) { ShieldState.log("Native engine unavailable"); return }
         val cm = getSystemService(ConnectivityManager::class.java)
         if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
@@ -60,6 +64,26 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
         var page by remember { mutableStateOf("Home") }
+        val systemRouting=remember { SystemRouting(this@MainActivity) }
+        var systemPending by remember { mutableStateOf(systemRouting.pending) }
+        var privilege by remember { mutableStateOf(PrivilegeAudit.summary()) }
+        var grant by remember { mutableStateOf(PrivilegeAudit.canWrite(this@MainActivity)) }
+        var systemMessage by remember { mutableStateOf("") }
+        var systemBusy by remember { mutableStateOf(false) }
+        val systemScope=rememberCoroutineScope()
+        DisposableEffect(Unit){
+            val received=rikka.shizuku.Shizuku.OnBinderReceivedListener { privilege=PrivilegeAudit.summary() }
+            val died=rikka.shizuku.Shizuku.OnBinderDeadListener { privilege=PrivilegeAudit.summary() }
+            val permission=rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _,_->privilege=PrivilegeAudit.summary() }
+            rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(received)
+            rikka.shizuku.Shizuku.addBinderDeadListener(died)
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener(permission)
+            onDispose{
+                rikka.shizuku.Shizuku.removeBinderReceivedListener(received)
+                rikka.shizuku.Shizuku.removeBinderDeadListener(died)
+                rikka.shizuku.Shizuku.removeRequestPermissionResultListener(permission)
+            }
+        }
         val status by ShieldState.status.collectAsState()
         val blocked by ShieldState.blocked.collectAsState()
         val allowed by ShieldState.allowed.collectAsState()
@@ -77,6 +101,7 @@ class MainActivity : ComponentActivity() {
         var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
         var cellular by remember { mutableStateOf(prefs.getBoolean("dnsCellularFailover",false)) }
         var appSearch by remember { mutableStateOf("") }
+        var mobileApps by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("mobileApps",emptySet())?:emptySet(),packageName)) }
         var networkSummary by remember { mutableStateOf("Checking networks") }
         var rules by remember { mutableStateOf(prefs.getString("rules", Rules.DEFAULT) ?: Rules.DEFAULT) }
         var rate by remember { mutableStateOf("Measuring…") }
@@ -109,7 +134,7 @@ class MainActivity : ComponentActivity() {
             bottomBar = { NavigationBar {
                 NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Default.Home,null)},label={Text("Home")})
                 NavigationBarItem(page!="Home",{page="Settings"},{Icon(Icons.Default.Settings,null)},label={Text("Settings")})
-                NavigationBarItem(false,{ stopShield(); LiveUpdater.controller.cancel(); finishAndRemoveTask() },{Icon(Icons.Default.ExitToApp,null)},label={Text("Quit")})
+                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { stopShield(); if(systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}; if(!systemPending){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing" } },{Icon(Icons.Default.ExitToApp,null)},label={Text("Quit")})
             } }
         ) { pad ->
             if(page=="Updates") {
@@ -121,8 +146,9 @@ class MainActivity : ComponentActivity() {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Text(status,style=MaterialTheme.typography.titleLarge)
                             Text((if(mode==ProtectionMode.DNS)"DNS filtering" else "Selected-app firewall")+" • Rust engine "+if(NativeCore.available)"loaded" else "unavailable")
-                            Text("ADB integration not enabled")
-                            Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available){Text(if(active)"Stop" else "Start protection")}
+                            Text(privilege.firstOrNull()?:"Shizuku unavailable")
+                            if(systemPending) Text("System routing preference saved • restore in Settings")
+                            Button(onClick={if(active)stopShield() else requestShield()},enabled=NativeCore.available&&!systemPending&&!systemBusy){Text(if(active)"Stop" else "Start protection")}
                             Text(if(mode==ProtectionMode.DNS) "Resolver: "+resolver.title+". Private DNS and app-owned resolvers may bypass filtering." else "Selected apps: "+selected.size+". Blocks all routed traffic for those apps while active; other apps are unaffected.")
                         } }
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
@@ -142,6 +168,9 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick={appSearch="";page="Excluded apps"}){Text("Excluded apps")}
                         TextButton(onClick={appSearch="";page="Blocked apps"}){Text("Blocked apps")}
                         TextButton(onClick={page="Networks"}){Text("Wi-Fi & mobile data")}
+                        TextButton(onClick={page="System routing"}){Text("System routing (no VPN)")}
+                        TextButton(onClick={appSearch="";page="Mobile apps"}){Text("Mobile-preferred apps")}
+                        TextButton(onClick={page="Privileges"}){Text("Shizuku & privileges")}
                         TextButton(onClick={page="Resolver"}){Text("Encrypted DNS resolver")}
                         HorizontalDivider()
                         TextButton(onClick={page="Logs"}){Text("Logs")}
@@ -174,22 +203,56 @@ class MainActivity : ComponentActivity() {
                         Text("Keeps cellular available while Wi-Fi is validated and retries failed encrypted DNS requests. Uses mobile data; stops on Data Saver, battery saver, severe thermal status or roaming. Daily attempt allowance: 64 attempts (64 KiB reserved each), not a measured carrier data cap.")
                         Text("Full application traffic acceleration is not yet available. No secondary radio is requested unless this switch is enabled.")
                     }
-                    "Excluded apps", "Blocked apps" -> {
+                    "Privileges" -> {
+                        Text("Shizuku authorization and actual shell permissions; grants do not imply system/root identity.")
+                        privilege.forEach { Text(it) }
+                        Button(onClick={runCatching{PrivilegeAudit.request()};privilege=PrivilegeAudit.summary()}){Text("Authorize Shizuku")}
+                        Button(onClick={privilege=PrivilegeAudit.summary();grant=PrivilegeAudit.canWrite(this@MainActivity)}){Text("Refresh")}
+                        Text("Write secure settings: "+if(grant)"granted to NShield" else "not granted")
+                        Text("Only grant if you want the no-VPN routing experiment. This development permission persists until revoked.")
+                        Button(enabled=!grant&&!systemBusy,onClick={systemScope.launch{
+                            systemBusy=true
+                            try{grant=PrivilegeAudit.grant(this@MainActivity);systemMessage=if(grant)"Permission verified" else "Grant unavailable"}
+                            finally{systemBusy=false}
+                        }}){Text("Grant Write secure settings")}
+                        Text(systemMessage)
+                    }
+                    "System routing" -> {
+                        Text("Android per-app mobile preference • no VPN")
+                        Text("Selected apps prefer cellular; the remaining apps keep normal Android routing. Not single-flow bonding. Android 13+ experiment; OEM support must be verified.")
+                        Text("May use paid mobile data. Preferences persist across crashes, force-stop and reboot until restored. Excluded apps are never added by NShield. Existing OS preferences are preserved.")
+                        Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
+                        Text(if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
+                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&PrivilegeAudit.authorized(),onClick={systemScope.launch{
+                            systemBusy=true
+                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.apply(mobileApps,excluded)};systemPending=systemRouting.pending}
+                            finally{systemBusy=false}
+                        }}){Text("Apply selected mobile preference")}
+                        Button(enabled=systemPending&&!systemBusy,onClick={systemScope.launch{
+                            systemBusy=true
+                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}
+                            finally{systemBusy=false}
+                        }}){Text("Restore original routing")}
+                        Text(systemMessage)
+                    }
+                    "Excluded apps", "Blocked apps", "Mobile apps" -> {
                         val excluding=page=="Excluded apps"
-                        Text(if(excluding)"Excluded apps bypass NShield completely, including DNS filtering and app blocking. YouTube Music is excluded by default; you can change this. Stop protection before editing." else "Select apps to disconnect completely in app-block mode. Exclusions take precedence. Stop protection before editing.")
+                        val mobile=page=="Mobile apps"
+                        Text(if(excluding)"Excluded apps bypass NShield completely, including DNS filtering and app blocking. YouTube Music is excluded by default; you can change this. Stop protection before editing." else if(mobile)"Select apps that should prefer cellular in system routing mode. Exclusions take precedence. Restore system routing before editing." else "Select apps to disconnect completely in app-block mode. Exclusions take precedence. Stop protection before editing.")
                         OutlinedTextField(appSearch,{appSearch=it},modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Search apps or package")})
                         val apps=remember {
                             packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
                                 .filter{it.activityInfo.packageName!=packageName}.distinctBy{it.activityInfo.packageName}
                                 .map{it.activityInfo.packageName to it.loadLabel(packageManager).toString()}.sortedBy{it.second.lowercase()}
                         }
-                        val saved=if(excluding)excluded else selected
+                        val saved=if(excluding)excluded else if(mobile)mobileApps else selected
                         val shown=(apps + saved.filter { p->apps.none{it.first==p} }.map{it to it}).filter{it.first.contains(appSearch,true)||it.second.contains(appSearch,true)}
                         shown.forEach { (pkg,label) ->
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                Checkbox(checked=pkg in saved,enabled=!active&&(excluding||pkg !in excluded),onCheckedChange={checked->
+                                Checkbox(checked=pkg in saved,enabled=!active&&!systemPending&&!systemBusy&&(excluding||pkg !in excluded),onCheckedChange={checked->
                                     val next=AppSelection.sanitize(if(checked)saved+pkg else saved-pkg,packageName)
                                     if(excluding){excluded=next;prefs.edit().putStringSet("excludedApps",next).apply()}
+                                    else if(mobile){mobileApps=next;prefs.edit().putStringSet("mobileApps",next).apply()}
                                     else{selected=next;prefs.edit().putStringSet("blockedApps",next).apply()}
                                 })
                                 Column { Text(label);Text(pkg+(if(!excluding&&pkg in excluded)" • excluded" else ""),style=MaterialTheme.typography.bodySmall) }
