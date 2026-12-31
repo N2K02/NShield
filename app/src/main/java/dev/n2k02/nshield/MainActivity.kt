@@ -30,19 +30,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private var forwardRequested=false
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) startShield()
     }
     private fun startShield() {
         val prefs=getSharedPreferences("shield",MODE_PRIVATE)
-        if(prefs.getString("mode","DNS")=="APP_BLOCK" && Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName).isEmpty()){
+        if(!forwardRequested && prefs.getString("mode","DNS")=="APP_BLOCK" && Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName).isEmpty()){
             ShieldState.log("Select apps in Settings before starting app blocking");return
         }
         ShieldState.status.value="Starting"
-        try { startForegroundService(Intent(this,DnsVpnService::class.java).setAction("start")) }
+        try { startForegroundService(Intent(this,if(forwardRequested)ForwardVpnService::class.java else DnsVpnService::class.java).setAction("start")) }
         catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.log("Start failed: "+e.javaClass.simpleName)}
     }
-    private fun requestShield() {
+    private fun requestShield(forward:Boolean=false) {
+        forwardRequested=forward
+        if(forward && android.os.Build.VERSION.SDK_INT<29){ShieldState.log("Forwarding requires Android 10+");return}
         if(SystemRouting(this).pending){ShieldState.log("Restore system routing before starting VPN");return}
         if (!NativeCore.available) { ShieldState.log("Native engine unavailable"); return }
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -53,7 +56,7 @@ class MainActivity : ComponentActivity() {
         val intent = VpnService.prepare(this)
         if (intent == null) startShield() else consent.launch(intent)
     }
-    private fun stopShield() { stopService(Intent(this, DnsVpnService::class.java)) }
+    private fun stopShield() { stopService(Intent(this, DnsVpnService::class.java));stopService(Intent(this,ForwardVpnService::class.java)) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LiveUpdater.init(this)
@@ -92,6 +95,9 @@ class MainActivity : ComponentActivity() {
         val dropped by ShieldState.dropped.collectAsState()
         val logs by ShieldState.logs.collectAsState()
         val links by ShieldState.links.collectAsState()
+        val forwardWifi by ShieldState.forwardWifiBytes.collectAsState()
+        val forwardMobile by ShieldState.forwardMobileBytes.collectAsState()
+        val forwardFlows by ShieldState.forwardFlows.collectAsState()
         val wifiQueries by ShieldState.wifiQueries.collectAsState()
         val mobileQueries by ShieldState.mobileQueries.collectAsState()
         val prefs = remember { getSharedPreferences("shield", MODE_PRIVATE) }
@@ -146,7 +152,9 @@ class MainActivity : ComponentActivity() {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             Text(if(systemPending)"System routing configured" else "Internet accelerator",style=MaterialTheme.typography.titleLarge)
                             Text("Wi-Fi + 4G/5G • no NShield speed or data cap")
-                            Button(onClick={page="System routing"},enabled=!active&&!systemBusy){Text(if(systemPending)"Manage dual-network routing" else "Configure / start accelerator")}
+                            Button(onClick={if(active)stopShield() else requestShield(true)},enabled=!systemPending&&!systemBusy&&NativeCore.available){Text(if(active)"Stop active mode" else "Start dual-link accelerator (experimental)")}
+                            Text("Local VPN • Cloudflare DNS • no external tunnel server. Uses mobile data. Existing sessions may reconnect.")
+                            TextButton(onClick={page="System routing"},enabled=!active&&!systemBusy){Text("Alternative: no-VPN app distribution")}
                             Text("Optional DNS and firewall • "+status)
                             Text((if(mode==ProtectionMode.DNS)"DNS filtering" else "Selected-app firewall")+" • Rust engine "+if(NativeCore.available)"loaded" else "unavailable")
                             Text(privilege.firstOrNull()?:"Shizuku unavailable")
@@ -158,12 +166,14 @@ class MainActivity : ComponentActivity() {
                             Text("Device traffic estimate",style=MaterialTheme.typography.titleMedium);Text(rate)
                             Text(networkSummary)
                             Text(links)
+                            Text("Forwarded payload: Wi-Fi "+forwardWifi+" B / Mobile "+forwardMobile+" B")
+                            Text("Opened TCP/UDP flows: "+forwardFlows)
                             Text("DNS requests: Wi-Fi "+wifiQueries+" / Mobile "+mobileQueries)
                             Text("Excluded apps: "+excluded.size)
                             Text("Allowed: "+allowed+"   DNS blocked: "+blocked+"   Failed: "+failed)
                             Text("Cache hits: "+cached+"   Packets denied: "+dropped)
                         } }
-                        Text("DNS filtering and selected-app blocking are separate modes. Full forwarding and bonding are not enabled.")
+                        Text("Dual-link forwarding distributes separate connections. It does not bond one TCP/UDP flow or migrate established connections. DNS and firewall are separate optional modes.")
                     }
                     "Settings" -> {
                         TextButton(onClick={page="Protection"}){Text("Protection mode")}

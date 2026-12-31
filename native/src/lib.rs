@@ -83,3 +83,19 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distribute(env:JNIEnv,_
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
 }
+
+mod flow_policy;
+#[cfg(target_os="android")] mod forward;
+#[cfg(target_os="android")]
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_forwardPrepare(_:JNIEnv,_:JClass,id:i64)->u8{u8::from(forward::prepare(id))}
+#[cfg(target_os="android")]
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_forwardUpdate(_:JNIEnv,_:JClass,id:i64,w:i64,m:i64,wk:i32,mk:i32){forward::update(id,w,m,wk,mk)}
+#[cfg(target_os="android")]
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_forwardStop(_:JNIEnv,_:JClass,id:i64){forward::stop(id)}
+#[cfg(target_os="android")]
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_forwardRun(mut env:JNIEnv,_:JClass,service:jni::objects::JObject,fd:i32,id:i64)->i32{forward::start(&mut env,service,fd,id)}
+#[cfg(target_os="android")]
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_forwardStats(env:JNIEnv,_:JClass,id:i64)->jni::sys::jlongArray{
+    let Ok(a)=env.new_long_array(3)else{return null_mut()};
+    if env.set_long_array_region(&a,0,&forward::stats(id)).is_err(){return null_mut()} a.into_raw()
+}

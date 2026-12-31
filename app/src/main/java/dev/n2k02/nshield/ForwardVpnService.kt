@@ -1,0 +1,122 @@
+package dev.n2k02.nshield
+
+import android.app.*
+import android.content.Intent
+import android.net.*
+import android.os.*
+import android.content.pm.PackageManager
+import java.util.concurrent.atomic.AtomicLong
+
+/** Explicit experimental mode. Owns two network leases and a local Rust TUN.
+ * No system preference changes and no artificial mobile byte budget. */
+class ForwardVpnService:VpnService(){
+    companion object{private val sequence=AtomicLong(0)}
+    private val handler=Handler(Looper.getMainLooper())
+    private val cm get()=getSystemService(ConnectivityManager::class.java)
+    private data class Link(val network:Network,val caps:NetworkCapabilities?,val blocked:Boolean)
+    private var wifi:Link?=null
+    private var mobile:Link?=null
+    private var wifiCallback:ConnectivityManager.NetworkCallback?=null
+    private var mobileCallback:ConnectivityManager.NetworkCallback?=null
+    private var fd:ParcelFileDescriptor?=null
+    private var session=0L
+    private var running=false
+    private var worker:Thread?=null
+    private var noLinksAt=0L
+    private var lastHandles=emptyList<Network>()
+    private val ticker=object:Runnable{
+        override fun run(){
+            if(!running)return
+            refresh()
+            if(running)handler.postDelayed(this,1000)
+        }
+    }
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(intent?.action!="start"){stopSelf();return START_NOT_STICKY}
+        if(running)return START_NOT_STICKY
+        try{
+            check(Build.VERSION.SDK_INT>=29){"Android 10+ required"}
+            check(NativeCore.available&&!SystemRouting(this).pending)
+            val manager=getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel("accelerator","Internet accelerator",NotificationManager.IMPORTANCE_LOW))
+            val stop=PendingIntent.getService(this,7,Intent(this,ForwardVpnService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            startForeground(2,Notification.Builder(this,"accelerator").setSmallIcon(R.drawable.ic_shield).setContentTitle("NShield accelerator").setContentText("Experimental Wi-Fi + mobile forwarding").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
+            running=true;session=sequence.incrementAndGet()
+            check(NativeCore.forwardPrepare(session))
+            ShieldState.status.value="Waiting for internet links"
+            ShieldState.forwardWifiBytes.value=0;ShieldState.forwardMobileBytes.value=0;ShieldState.forwardFlows.value=0
+            wifiCallback=request(NetworkCapabilities.TRANSPORT_WIFI)
+            mobileCallback=request(NetworkCapabilities.TRANSPORT_CELLULAR)
+            noLinksAt=SystemClock.elapsedRealtime()
+            handler.post(ticker)
+        }catch(e:Exception){ShieldState.log("Accelerator start failed: "+e.javaClass.simpleName);stopSelf()}
+        return START_NOT_STICKY
+    }
+    private fun request(transport:Int):ConnectivityManager.NetworkCallback?{
+        val isWifi=transport==NetworkCapabilities.TRANSPORT_WIFI
+        fun get()=if(isWifi)wifi else mobile
+        fun set(l:Link?){if(isWifi)wifi=l else mobile=l}
+        val callback=object:ConnectivityManager.NetworkCallback(){
+            override fun onAvailable(n:Network){if(running){set(Link(n,null,true));refresh()}}
+            override fun onCapabilitiesChanged(n:Network,c:NetworkCapabilities){if(running&&get()?.network==n){set(get()?.copy(caps=c));refresh()}}
+            override fun onBlockedStatusChanged(n:Network,blocked:Boolean){if(running&&get()?.network==n){set(get()?.copy(blocked=blocked));refresh()}}
+            override fun onLost(n:Network){if(running&&get()?.network==n){set(null);refresh()}}
+        }
+        return try{
+            val r=NetworkRequest.Builder().addTransportType(transport).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            cm.requestNetwork(r,callback,handler);callback
+        }catch(e:Exception){ShieldState.log((if(isWifi)"Wi-Fi" else "Cellular")+" request unavailable: "+e.javaClass.simpleName);null}
+    }
+    private fun valid(l:Link?):Link?=l?.takeIf{!it.blocked&&it.caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true&&it.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
+    private fun refresh(){
+        if(!running)return
+        val w=valid(wifi);val m=valid(mobile)
+        NativeCore.forwardUpdate(session,w?.network?.networkHandle?:0,m?.network?.networkHandle?:0,w?.caps?.linkDownstreamBandwidthKbps?:0,m?.caps?.linkDownstreamBandwidthKbps?:0)
+        val available=listOfNotNull(w?.network,m?.network)
+        if(available.isEmpty()){
+            val now=SystemClock.elapsedRealtime()
+            if(noLinksAt==0L)noLinksAt=now
+            if(now-noLinksAt>15_000){ShieldState.log("No validated link; releasing accelerator");stopSelf()}
+            return
+        }
+        noLinksAt=0
+        if(fd==null){
+            try{establish(available)}catch(e:Exception){ShieldState.log("Accelerator VPN failed: "+e.javaClass.simpleName);stopSelf();return}
+        }else if(lastHandles!=available){
+            setUnderlyingNetworks(available.toTypedArray());lastHandles=available
+        }
+        ShieldState.status.value=if(w!=null&&m!=null)"Accelerator • Wi-Fi + mobile" else if(w!=null)"Accelerator • Wi-Fi only" else "Accelerator • Mobile only"
+        ShieldState.links.value=if(w!=null&&m!=null)"Both links validated" else "Waiting for second validated link"
+        NativeCore.forwardStats(session)?.takeIf{it.size==3}?.let{
+            ShieldState.forwardWifiBytes.value=it[0];ShieldState.forwardMobileBytes.value=it[1];ShieldState.forwardFlows.value=it[2]
+        }
+    }
+    private fun establish(networks:List<Network>){
+        val prefs=getSharedPreferences("shield",MODE_PRIVATE)
+        val excluded=Exclusions.excluded(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
+        val builder=Builder().setSession("NShield accelerator").setMtu(1500).setBlocking(false)
+            .addAddress("10.112.0.2",32).addAddress("fd11:1200::2",128)
+            .addRoute("0.0.0.0",0).addRoute("::",0)
+            .addDnsServer("1.1.1.1").addDnsServer("2606:4700:4700::1111")
+            .setUnderlyingNetworks(networks.toTypedArray())
+        for(app in excluded){try{builder.addDisallowedApplication(app)}catch(e:PackageManager.NameNotFoundException){if(app==packageName)throw e}}
+        val tun=builder.establish()?:error("VPN consent required")
+        fd=tun;lastHandles=networks
+        val id=session
+        worker=Thread({
+            val result=try{NativeCore.forwardRun(this,tun.fd,id)}catch(_:Throwable){-1}
+            handler.post{if(running&&session==id){if(result!=0)ShieldState.log("Rust forwarding engine exited");stopSelf()}}
+        },"NShield-forward").also{it.start()}
+        ShieldState.log("Experimental dual-link TUN established")
+    }
+    override fun onRevoke(){stopSelf();super.onRevoke()}
+    override fun onDestroy(){
+        running=false;handler.removeCallbacksAndMessages(null)
+        if(session!=0L)runCatching{NativeCore.forwardStop(session)}
+        try{fd?.close()}catch(_:Exception){};fd=null
+        listOfNotNull(wifiCallback,mobileCallback).forEach{runCatching{cm.unregisterNetworkCallback(it)}}
+        wifiCallback=null;mobileCallback=null;wifi=null;mobile=null
+        worker=null;ShieldState.status.value="Stopped";ShieldState.links.value="Secondary network off"
+        ShieldState.log("Accelerator stopped");stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
+    }
+}
