@@ -9,3 +9,5 @@ Routing journal operations share one process-wide lock. An existing valid two-li
 
 ## Release verification and diagnostics
 Signed APK jobs finish without cancellation by a newer commit; GitHub may coalesce pending jobs. The same shared signing identity, stable/experimental release names and updater contract remain. Both build lanes run unit tests, lint and pinned Android/Rust toolchains. The signed APK is checked for package/version and all four native ABIs, and the published release asset is checked for channel, version metadata, size and available digest. System routing logs directional interface bytes, route audit status and PSS; healthy probes/audits are less frequent and screen-off sampling slows. No automatic bulk downloads or new settings. Physical traffic is not proof of per-app routing or single-flow bonding.
+
+Both Android CI lanes share a pinned SDK/NDK installation script with three bounded retries and installation checks. This handles transient Android SDK archive-download failures without changing signing or publishing policy.

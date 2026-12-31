@@ -35,21 +35,13 @@ jobs:
           path: networkcore
           token: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
           persist-credentials: false
+      - name: Install pinned Android SDK and NDK
+        run: bash scripts/install-android-sdk.sh
       - name: Build and test native engine
         run: |
           rustup toolchain install 1.91.1 --profile minimal
           rustup target add --toolchain 1.91.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-          sdkmanager="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" --install "ndk;28.2.13676358"
           bash scripts/build-native.sh
-      - name: Install Android SDK 37.2
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$sdkmanager" --licenses > /dev/null || true
-          "$sdkmanager" --channel=3 "platforms;android-37.2" "build-tools;36.0.0"
       - name: Compile and test without release signing or publishing
         env:
           N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
