@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import dev.n2k02.theme.N2K02Theme
@@ -143,7 +144,7 @@ class MainActivity : ComponentActivity() {
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Permissions"->Icons.Rounded.VpnKey;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
-                Icon(Icons.Rounded.Security,null);Spacer(Modifier.width(4.dp));Text("NShield")
+                Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
             bottomBar={NavigationBar{
                 NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Rounded.Home,null)},label={Text("Home")})
@@ -188,7 +189,7 @@ class MainActivity : ComponentActivity() {
                             Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
                                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                        Icon(Icons.Rounded.Speed,null,Modifier.size(36.dp))
+                                        Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
                                         Spacer(Modifier.weight(1f))
                                         StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }

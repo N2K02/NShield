@@ -34,7 +34,7 @@ class NativeRoutingService:Service(){
             val manager=getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("native_routing","System accelerator",NotificationManager.IMPORTANCE_LOW))
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_shield).setContentTitle("NShield system accelerator")
+            startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
                 .setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
             check(ShieldState.status.value=="Starting native routing"&&!ShieldState.forwardActive.value)
