@@ -1,44 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
-mod dns;
-mod cache;
-use std::sync::{Mutex,OnceLock};
-static CACHE:OnceLock<Mutex<(i64,cache::Cache)>>=OnceLock::new();
-fn cache()->&'static Mutex<(i64,cache::Cache)>{CACHE.get_or_init(||Mutex::new((0,cache::Cache::default())))}
-mod packet;
-pub mod policy;
 mod distribution;
-use jni::{JNIEnv, objects::{JByteArray,JClass,JString}, sys::jbyteArray};
+use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
-fn output(env: &mut JNIEnv, data: Option<Vec<u8>>) -> jbyteArray {
-    data.and_then(|v| env.byte_array_from_slice(&v).ok()).map(|v| v.into_raw()).unwrap_or(null_mut())
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_query(mut env: JNIEnv, _: JClass, raw: JByteArray) -> jbyteArray {
-    let data = env.convert_byte_array(raw).ok();
-    let result = data.as_deref().and_then(packet::parse).map(|p| p.payload.to_vec());
-    output(&mut env,result)
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_blocked(mut env: JNIEnv, _: JClass, raw: JByteArray, rules: JString) -> jni::sys::jboolean {
-    let data=env.convert_byte_array(raw).ok();
-    let rules=env.get_string(&rules).ok().map(|s| String::from(s));
-    u8::from(data.as_deref().zip(rules.as_deref()).is_some_and(|(q,r)| dns::blocked(q,r)))
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_error(mut env: JNIEnv, _: JClass, raw: JByteArray, code: i32) -> jbyteArray {
-    let result=env.convert_byte_array(raw).ok().and_then(|q| dns::error(&q,code as u8));
-    output(&mut env,result)
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_reply(mut env: JNIEnv, _: JClass, raw: JByteArray, answer: JByteArray) -> jbyteArray {
-    let a=env.convert_byte_array(raw).ok();
-    let b=env.convert_byte_array(answer).ok();
-    let result=a.as_deref().and_then(packet::parse).zip(b.as_deref()).and_then(|(p,a)| {
-        if dns::matches(p.payload,a) { packet::reply(&p,a).or_else(||dns::truncated(p.payload).and_then(|r|packet::reply(&p,&r))) } else { None }
-    });
-    output(&mut env,result)
-}
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_rate(mut env: JNIEnv, _: JClass, rx:i64, tx:i64, now:i64, last_rx:i64,last_tx:i64,last_ms:i64,vpn:u8) -> jni::sys::jdoubleArray {
     use n2k02_network_core::passive::{sample,Reading};
@@ -47,24 +11,6 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_rate(mut env: JNIEnv, _
         if let Ok(a)=env.new_double_array(2) { if env.set_double_array_region(&a,0,&[down_bps,up_bps]).is_ok(){return a.into_raw();} }
         null_mut()
     }, _ => null_mut() }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cacheReset(_:JNIEnv,_:JClass,session:i64){
-    if let Ok(mut c)=cache().lock(){c.0=session;c.1.clear();}
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cacheGet(mut env:JNIEnv,_:JClass,session:i64,q:JByteArray,now:i64)->jbyteArray{
-    let q=env.convert_byte_array(q).ok();
-    let data=if now>=0 { q.and_then(|q|cache().lock().ok().and_then(|mut c|if c.0==session{c.1.get(&q,now as u64)}else{None})) }else{None};
-    output(&mut env,data)
-}
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cachePut(env:JNIEnv,_:JClass,session:i64,q:JByteArray,a:JByteArray,now:i64){
-    if now<0{return;}
-    if let (Ok(q),Ok(a),Ok(mut c))=(env.convert_byte_array(q),env.convert_byte_array(a),cache().lock()){
-        if c.0==session{c.1.put(&q,&a,now as u64);}
-    }
 }
 
 #[no_mangle]
@@ -82,15 +28,6 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distribute(env:JNIEnv,_
     let Ok(out)=env.new_int_array(result.len()as i32)else{return null_mut()};
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
-}
-
-mod flow_policy;
-
-#[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_matchesDns(env:JNIEnv,_:JClass,q:JByteArray,a:JByteArray)->jni::sys::jboolean {
-    let q=env.convert_byte_array(q).ok();
-    let a=env.convert_byte_array(a).ok();
-    u8::from(q.as_deref().zip(a.as_deref()).is_some_and(|(q,a)|dns::matches(q,a)))
 }
 
 #[no_mangle]

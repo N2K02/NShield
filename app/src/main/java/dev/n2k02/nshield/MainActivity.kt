@@ -34,15 +34,14 @@ class MainActivity : ComponentActivity() {
     private suspend fun stopShieldAndRestore():Boolean {
         ShieldState.log("Stop requested")
         val routing=SystemRouting(this)
-        // Stop requests go to every NShield-owned service, not the selected UI mode.
         // Native service onDestroy cancels its session and restores its own journal.
         val nativeStopped=stopService(Intent(this,NativeRoutingService::class.java))
-        if(!nativeStopped&&!ShieldState.nativeActive.value&&!ShieldState.forwardActive.value){
+        if(!nativeStopped&&!ShieldState.nativeActive.value){
             // Recover a stale startup status if Android has no corresponding service.
             ShieldState.status.value="Stopped"
         }
         val settled=kotlinx.coroutines.withTimeoutOrNull(12_000){
-            while(!StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.forwardActive.value,ShieldState.status.value))delay(100)
+            while(!StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value))delay(100)
             true
         }?:false
         if(!settled){
@@ -55,7 +54,7 @@ class MainActivity : ComponentActivity() {
             ShieldState.log(result)
             if(routing.pending){ShieldState.notice.value=result;return false}
         }
-        val complete=StopPolicy.completed(ShieldState.status.value,ShieldState.nativeActive.value,ShieldState.forwardActive.value,routing.pending)
+        val complete=StopPolicy.completed(ShieldState.status.value,ShieldState.nativeActive.value,routing.pending)
         if(complete){
             ShieldState.notice.value="NShield stopped. Original routing restored."
             ShieldState.log("Stop complete: no active NShield service or saved policy")
@@ -101,11 +100,11 @@ class MainActivity : ComponentActivity() {
         val notice by ShieldState.notice.collectAsState()
         val audit by ShieldState.frameworkAudit.collectAsState()
         val ready=permission?.ready==true
-        val needsStop=StopPolicy.needsStop(status,active,false,pending)
+        val needsStop=StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
         LaunchedEffect(Unit){
-            if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.forwardActive.value,ShieldState.status.value)){
+            if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
                 busy=true
                 try{val result=withContext(Dispatchers.IO){routing.restore()};pending=routing.pending;ShieldState.log(result);ShieldState.notice.value=result}
                 finally{busy=false}

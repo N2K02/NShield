@@ -23,15 +23,4 @@ internal object InternetHealth {
         return LinkHealth(false,null)
     }
 }
-internal class HealthWindow(private val started:Long){
-    private var lastSuccess:Long?=null
-    private var failures=0
-    fun record(ok:Boolean,now:Long){if(ok){lastSuccess=now;failures=0}else failures++}
-    fun expired(now:Long):Boolean {
-        val last=lastSuccess
-        return if(last==null)now-started>=15_000 else failures>=2||now-last>=60_000
-    }
-    val verified get()=lastSuccess!=null
-}
-
 internal data class LinkHealth(val reachable:Boolean,val httpsMs:Long?)

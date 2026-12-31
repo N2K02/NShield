@@ -37,7 +37,7 @@ class NativeRoutingService:Service(){
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
                 .setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
-            check(ShieldState.status.value=="Starting native routing"&&!ShieldState.forwardActive.value)
+            check(ShieldState.status.value=="Starting native routing")
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
@@ -49,6 +49,7 @@ class NativeRoutingService:Service(){
             request(NetworkCapabilities.TRANSPORT_CELLULAR)
             job=scope.launch(start=CoroutineStart.UNDISPATCHED){session()}
         }catch(e:Exception){
+            ShieldState.notice.value="Could not start system acceleration: "+e.javaClass.simpleName
             ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName);stopSelf()
         }
         return START_NOT_STICKY
