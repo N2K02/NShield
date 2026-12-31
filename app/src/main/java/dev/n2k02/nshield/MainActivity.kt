@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
         val cached by ShieldState.cached.collectAsState()
         val dropped by ShieldState.dropped.collectAsState()
         val notice by ShieldState.notice.collectAsState()
+        val internetHealth by ShieldState.internetHealth.collectAsState()
         val forwardActive by ShieldState.forwardActive.collectAsState()
         val nativeActive by ShieldState.nativeActive.collectAsState()
         val nativeWifi by ShieldState.nativeWifi.collectAsState()
@@ -247,7 +248,7 @@ class MainActivity : ComponentActivity() {
                 val excluding=page=="Excluded apps";val mobile=page=="Mobile apps"
                 val saved=if(excluding)excluded else if(mobile)mobileApps else selected
                 AppPicker(title=page,
-                    description=if(excluding)"Bypass NShield. YouTube Music is excluded by default." else if(mobile)"Prefer mobile data in no-VPN mode. Exclusions take priority." else "Disconnect selected apps only in the optional firewall mode.",
+                    description=if(excluding)"Choose which apps bypass NShield. No apps are excluded by default." else if(mobile)"Prefer mobile data in no-VPN mode. Exclusions take priority." else "Disconnect selected apps only in the optional firewall mode.",
                     query=appSearch,onQuery={appSearch=it},selected=saved,exclusions=excluded,isExclusion=excluding,
                     editable=!active&&!systemPending&&!systemBusy,
                     onToggle={pkg,checked->
@@ -284,6 +285,7 @@ class MainActivity : ComponentActivity() {
                                     Spacer(Modifier.width(8.dp));Text(if(systemBusy&&needsStop)"Stopping…" else if(needsStop)"Stop & restore" else if(nativeMode&&(!ready))"Check setup" else "Start accelerator")
                                 }
                                 if(systemPending&&!nativeActive)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
+                                Text(internetHealth,style=MaterialTheme.typography.labelMedium)
                                 Text(if(showNative)"No VPN • per-app routing • no NShield data cap" else "Local VPN • per-connection routing • no NShield data cap",style=MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -367,6 +369,7 @@ class MainActivity : ComponentActivity() {
                         InfoCard(Icons.Rounded.Wifi,"Wi-Fi + mobile","Both accelerator modes request validated networks. No NShield speed or data quota is applied.")
                         SectionHeading("Current session")
                         SettingsGroup{
+                            ValueTile("Internet health",internetHealth)
                             StatusTile("Wi-Fi",if(wifiReady)"Available" else "Not acquired",wifiReady)
                             StatusTile("Mobile data",if(mobileReady)"Available" else "Not acquired",mobileReady)
                         }

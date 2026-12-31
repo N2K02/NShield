@@ -24,6 +24,9 @@ class ForwardVpnService:VpnService(){
     private var worker:Thread?=null
     private var noLinksAt=0L
     private var lastHandles=emptyList<Network>()
+    private var health:HealthWindow?=null
+    private var probeRunning=false
+    private var nextProbe=0L
     private val ticker=object:Runnable{
         override fun run(){
             if(!running)return
@@ -92,13 +95,49 @@ class ForwardVpnService:VpnService(){
         }
         ShieldState.status.value=if(w!=null&&m!=null)"Accelerator • Wi-Fi + mobile" else if(w!=null)"Accelerator • Wi-Fi only" else "Accelerator • Mobile only"
         ShieldState.links.value=if(w!=null&&m!=null)"Both links validated" else "Waiting for second validated link"
+        if(fd!=null){
+            val now=SystemClock.elapsedRealtime()
+            val check=health?:HealthWindow(now).also{health=it}
+            if(check.expired(now)){
+                ShieldState.notice.value="VPN internet check failed. Returning to normal routing."
+                ShieldState.log("VPN internet check failed; stopping accelerator")
+                stopSelf();return
+            }
+            if(!check.verified)ShieldState.status.value="Verifying VPN internet"
+            if(!probeRunning&&now>=nextProbe)probeVpn(check,now)
+        }
         NativeCore.forwardStats(session)?.takeIf{it.size==3}?.let{
             ShieldState.forwardWifiBytes.value=it[0];ShieldState.forwardMobileBytes.value=it[1];ShieldState.forwardFlows.value=it[2]
         }
     }
+    private fun probeVpn(check:HealthWindow,now:Long){
+        val n=cm.activeNetwork?:return
+        if(cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)!=true)return
+        probeRunning=true
+        val id=session
+        Thread({
+            val ok=InternetHealth.probe(n)
+            handler.post{
+                if(!running||id!=session||health!==check)return@post
+                probeRunning=false
+                if(cm.activeNetwork!=n){nextProbe=0;return@post}
+                val at=SystemClock.elapsedRealtime()
+                check.record(ok,at)
+                ShieldState.internetHealth.value=if(ok)"VPN internet reachable" else "VPN internet check failed"
+                ShieldState.log("VPN internet check: "+if(ok)"passed" else "failed")
+                nextProbe=at+if(ok)25_000 else 2000
+                if(check.expired(at)){
+                    ShieldState.notice.value="VPN internet check failed. Returning to normal routing."
+                    stopSelf()
+                }
+            }
+        },"NShield-health").apply{isDaemon=true;start()}
+        nextProbe=now+2000
+    }
     private fun establish(networks:List<Network>){
         val prefs=getSharedPreferences("shield",MODE_PRIVATE)
-        val excluded=Exclusions.excluded(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
+        val excluded=AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
+        // Include NShield for end-to-end checks. Rust protects each outbound socket.
         val builder=Builder().setSession("NShield accelerator").setMtu(1500).setBlocking(false)
             .addAddress("10.112.0.2",32).addAddress("fd11:1200::2",128)
             .addRoute("0.0.0.0",0).addRoute("::",0)
@@ -107,6 +146,8 @@ class ForwardVpnService:VpnService(){
         for(app in excluded){try{builder.addDisallowedApplication(app)}catch(e:PackageManager.NameNotFoundException){if(app==packageName)throw e}}
         val tun=builder.establish()?:error("VPN consent required")
         fd=tun;lastHandles=networks
+        health=HealthWindow(SystemClock.elapsedRealtime());nextProbe=0
+        ShieldState.internetHealth.value="Checking VPN internet"
         val id=session
         worker=Thread({
             val result=try{NativeCore.forwardRun(this,tun.fd,id)}catch(_:Throwable){-1}
@@ -117,6 +158,7 @@ class ForwardVpnService:VpnService(){
     override fun onRevoke(){stopSelf();super.onRevoke()}
     override fun onDestroy(){
         running=false;handler.removeCallbacksAndMessages(null)
+        health=null;ShieldState.internetHealth.value="Not checked"
         ShieldState.status.value="Stopping accelerator"
         ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
         ShieldState.log("VPN accelerator stop requested")

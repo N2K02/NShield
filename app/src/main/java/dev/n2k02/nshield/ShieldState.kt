@@ -7,6 +7,7 @@ object ShieldState {
     val forwardActive = MutableStateFlow(false)
     val wifiReady = MutableStateFlow(false)
     val mobileReady = MutableStateFlow(false)
+    val internetHealth = MutableStateFlow("Not checked")
     val notice = MutableStateFlow("")
     val status = MutableStateFlow("Stopped")
     val allowed = MutableStateFlow(0L)
@@ -48,10 +49,10 @@ object AppSelection {
     fun sanitize(raw:Set<String>,self:String):Set<String> = raw.asSequence().filter { it!=self && it.length in 1..255 && it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) }.sorted().take(256).toSet()
 }
 
-/** Exclusion wins over blocking. Defaults protect the existing embedded YT Music VPN.
+/** Exclusion wins over blocking. No application is excluded by default.
  * Persist user choices (including an intentionally empty set). */
 object Exclusions {
-    val DEFAULT = setOf("com.google.android.apps.youtube.music")
+    val DEFAULT: Set<String> = emptySet()
     fun blocked(blocked:Set<String>,excluded:Set<String>,self:String):Set<String> =
         AppSelection.sanitize(blocked,self)-AppSelection.sanitize(excluded,self)
     fun excluded(raw:Set<String>,self:String):Set<String> = AppSelection.sanitize(raw,self)+self
