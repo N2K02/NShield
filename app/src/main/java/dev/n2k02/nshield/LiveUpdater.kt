@@ -19,9 +19,13 @@ internal object LiveUpdater {
     fun init(context: Context) {
         app = context.applicationContext
         if (instance != null) return
-        experimentalEnabled.value = prefs().getBoolean("experimentalEnabled", false)
+        experimentalEnabled.value = prefs().getBoolean("experimentalEnabled", installedExperimental())
         instance = create()
     }
+
+    private fun installedExperimental():Boolean = runCatching {
+        app.packageManager.getPackageInfo(app.packageName,0).versionName?.contains("-experimental.",ignoreCase=true)==true
+    }.getOrDefault(false)
 
     private fun prefs() = app.getSharedPreferences("app_updater", Context.MODE_PRIVATE)
 

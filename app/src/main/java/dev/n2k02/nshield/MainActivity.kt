@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
         val wifiReady by ShieldState.wifiReady.collectAsState()
         val mobileReady by ShieldState.mobileReady.collectAsState()
         val snackbar=remember { SnackbarHostState() }
-        LaunchedEffect(notice){if(notice.isNotEmpty()){ShieldState.notice.value="";snackbar.showSnackbar(notice)}}
+        LaunchedEffect(notice){if(notice.isNotEmpty()){snackbar.showSnackbar(notice);if(ShieldState.notice.value==notice)ShieldState.notice.value=""}}
         val links by ShieldState.links.collectAsState()
         val forwardWifi by ShieldState.forwardWifiBytes.collectAsState()
         val forwardMobile by ShieldState.forwardMobileBytes.collectAsState()
@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                     Icon(Icons.Rounded.Speed,null,modifier=Modifier.size(36.dp))
                                     Spacer(Modifier.weight(1f))
-                                    StatusPill(if(PrivilegeAudit.authorized())"Shizuku connected" else "Shizuku optional",privilege.firstOrNull()=="Shizuku shell UID 2000")
+                                    StatusPill(if(privilege.firstOrNull()=="Shizuku shell UID 2000")"Shizuku connected" else "Shizuku optional",privilege.firstOrNull()=="Shizuku shell UID 2000")
                                 }
                                 Text(if(systemPending)"System routing" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                 Text(if(systemPending)"System preference configured" else if(active)status else "Wi-Fi + mobile data",style=MaterialTheme.typography.bodyLarge)
@@ -300,13 +300,13 @@ class MainActivity : ComponentActivity() {
                         Text("May use paid mobile data. Preferences persist across crashes, force-stop and reboot until restored. Excluded apps are never added by NShield. Existing OS preferences are preserved.")
                         Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
                         Text(if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
-                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&PrivilegeAudit.authorized(),onClick={systemScope.launch{
+                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={systemScope.launch{
                             systemBusy=true
                             try{systemMessage=withContext(Dispatchers.IO){systemRouting.applyAutomatic(excluded)};systemPending=systemRouting.pending}
                             finally{systemBusy=false}
                         }}){Text("Start automatic dual-network distribution")}
                         Text("Manual selection (optional)")
-                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&PrivilegeAudit.authorized(),onClick={systemScope.launch{
+                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={systemScope.launch{
                             systemBusy=true
                             try{systemMessage=withContext(Dispatchers.IO){systemRouting.apply(mobileApps,excluded)};systemPending=systemRouting.pending}
                             finally{systemBusy=false}
