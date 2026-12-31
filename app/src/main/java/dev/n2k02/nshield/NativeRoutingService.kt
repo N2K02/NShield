@@ -85,7 +85,7 @@ class NativeRoutingService:Service(){
         if(changed)ShieldState.log("System links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
     }
     private suspend fun session(){
-        val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter()
+        val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter();val evidence=TrafficEvidence()
         try{
             val deadline=SystemClock.elapsedRealtime()+25_000
             while(true){
@@ -129,7 +129,7 @@ class NativeRoutingService:Service(){
             delay(1000)
             var audit=RoutingAudit.inspect(this,expected,mobileId)
             if(audit.unhealthy){
-                delay(if(getSystemService(PowerManager::class.java).isInteractive)1000 else 3000)
+                delay(1000)
                 audit=RoutingAudit.inspect(this,expected,mobileId)
             }
             ShieldState.frameworkAudit.value=audit
@@ -144,9 +144,16 @@ class NativeRoutingService:Service(){
             var failedAudits=0
             var nextPolicyCheck=0L
             var nextSummary=0L
+            var nextMemory=0L
+            var pairedIntervals=0L
+            var observedIntervals=0L
+            var lastCpu=android.os.Process.getElapsedCpuTime()
+            var lastCpuAt=SystemClock.elapsedRealtime()
+            val power=getSystemService(PowerManager::class.java)
             while(currentCoroutineContext().isActive){
                 if(hasVpn())error("Another VPN became active")
                 val now=SystemClock.elapsedRealtime()
+                val interactive=power.isInteractive
                 if(now>=nextPolicyCheck){
                     if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
                     nextPolicyCheck=now+5000
@@ -155,6 +162,7 @@ class NativeRoutingService:Service(){
                 val both=w!=null&&m!=null&&defaultWifi()
                 ShieldState.status.value=if(both)"System routing active" else "Recovering network"
                 if(!both){ShieldState.internetHealth.value="Checking network recovery";nextProbe=0}
+                if(w?.network!=auditedWifi||m?.network!=auditedMobile)nextProbe=0
                 if(sessionHealth.expired(both,now))error("Default Wi-Fi or mobile link lost; restoring normal routing")
                 if(both&&w!=null&&m!=null&&SystemClock.elapsedRealtime()>=nextProbe){
                     val wifiNetwork=w.network;val mobileNetwork=m.network
@@ -173,7 +181,7 @@ class NativeRoutingService:Service(){
                         ShieldState.log("System physical internet check: "+if(ok)"passed" else "failed")
                         if(failedChecks>=2)error("Internet check failed; restoring original routing")
                     }
-                    nextProbe=SystemClock.elapsedRealtime()+if(failedChecks>0)3000 else 60_000
+                    nextProbe=SystemClock.elapsedRealtime()+SamplingPolicy.probeMs(interactive,failedChecks>0)
                 }
                 if(both&&w!=null&&m!=null&&(SystemClock.elapsedRealtime()>=nextAudit||auditedMobile!=m.network||auditedWifi!=w.network)){
                     val id=m.network.toString().toIntOrNull()?:-1
@@ -189,6 +197,8 @@ class NativeRoutingService:Service(){
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
+                val paired=evidence.sample(if(both)samples.first else null,if(both)samples.second else null)
+                if(paired!=null){observedIntervals++;if(paired.bothObserved)pairedIntervals++}
                 ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
                 val previous=ShieldState.linkActivity.value
                 val current=activity.sample(if(both)wt?.totalBytes else null,if(both)mt?.totalBytes else null,SystemClock.elapsedRealtime())
@@ -196,10 +206,19 @@ class NativeRoutingService:Service(){
                 if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
                 if(SystemClock.elapsedRealtime()>=nextSummary){
                     ShieldState.log("System traffic: wifi rx="+(wt?.rxBytes?:-1)+" tx="+(wt?.txBytes?:-1)+" mobile rx="+(mt?.rxBytes?:-1)+" tx="+(mt?.txBytes?:-1)+" bytes; "+current.label)
-                    ShieldState.log("System health: defaultWifi="+defaultWifi()+" wifi="+(w!=null)+" mobile="+(m!=null)+" audit="+ShieldState.frameworkAudit.value.name+" PSS KiB="+android.os.Debug.getPss())
+                    ShieldState.log("System evidence: paired="+pairedIntervals+"/"+observedIntervals+" intervals; lastMs="+(paired?.elapsedMs?:-1)+" wifiBytes="+(paired?.wifi?.total?:-1)+" mobileBytes="+(paired?.mobile?.total?:-1)+" screenOn="+interactive+" audit="+ShieldState.frameworkAudit.value.name)
+                    pairedIntervals=0;observedIntervals=0
                     nextSummary=SystemClock.elapsedRealtime()+30_000
                 }
-                delay(1000)
+                if(SystemClock.elapsedRealtime()>=nextMemory){
+                    val pss=withContext(Dispatchers.IO){android.os.Debug.getPss()}
+                    val rt=Runtime.getRuntime()
+                    val cpuAt=SystemClock.elapsedRealtime();val cpu=android.os.Process.getElapsedCpuTime()
+                    val cpuPct=if(cpuAt>lastCpuAt&&cpu>=lastCpu)100.0*(cpu-lastCpu)/(cpuAt-lastCpuAt) else 0.0
+                    ShieldState.log("System resource: PSS KiB="+pss+" heap KiB="+((rt.totalMemory()-rt.freeMemory())/1024)+" nativeHeap KiB="+(android.os.Debug.getNativeHeapAllocatedSize()/1024)+" CPU%="+String.format(java.util.Locale.ROOT,"%.2f",cpuPct)+" screenOn="+interactive)
+                    lastCpuAt=cpuAt;lastCpu=cpu;nextMemory=cpuAt+SamplingPolicy.memoryMs(interactive)
+                }
+                delay(SamplingPolicy.delayMs(interactive,!both||failedChecks>0||failedAudits>0))
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){ShieldState.notice.value=e.message?.take(180)?:"System accelerator failed";ShieldState.log("System accelerator stopped: "+e.javaClass.simpleName)}

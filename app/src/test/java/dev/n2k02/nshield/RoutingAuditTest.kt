@@ -11,6 +11,10 @@ class RoutingAuditTest{
         assertEquals(RoutingAuditResult.CELLULAR,RoutingAuditParser.parse(combined,ids,152))
         assertEquals(RoutingAuditResult.FALLBACK,RoutingAuditParser.parse(combined.replace(line,line.replace("[152]","[150]")),ids,152))
     }
+    @Test fun inlineUidList(){
+        val inline=dump("152").replace("UIDs:\n  ","UIDs: ")
+        assertEquals(RoutingAuditResult.CELLULAR,RoutingAuditParser.parse(inline,setOf(10001,10002),152))
+    }
     @Test fun routeStates(){
         val ids=setOf(10001,10002)
         assertEquals(RoutingAuditResult.CELLULAR,RoutingAuditParser.parse(dump("152"),ids,152))

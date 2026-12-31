@@ -69,7 +69,7 @@ object PrivilegeAudit {
         if(!authorized()||Process.myUid() !in 10000..19999||
             runCatching{Shizuku.checkRemotePermission(WRITE)}.getOrDefault(-1)!=PackageManager.PERMISSION_GRANTED)return false
         val args=Shizuku.UserServiceArgs(ComponentName(c,NetworkGrantService::class.java))
-            .processNameSuffix("network_grant").version(2).daemon(false)
+            .processNameSuffix("network_grant").version(3).daemon(false)
         val pending=CompletableDeferred<IBinder>()
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,service:IBinder){pending.complete(service)}

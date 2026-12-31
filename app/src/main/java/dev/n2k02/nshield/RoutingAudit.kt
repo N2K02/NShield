@@ -27,8 +27,11 @@ internal object RoutingAuditParser{
         if(!text.contains("Current Networks:"))return RoutingAuditResult.UNAVAILABLE
         val section=text.substringAfter("Current network preferences:","").substringBefore("Current Networks:")
         if(section.isBlank())return RoutingAuditResult.UNAVAILABLE
-        val line=section.lineSequence().dropWhile{it.trim()!="Mobile data preferred UIDs:"}.drop(1).firstOrNull()?.trim()
-            ?:return RoutingAuditResult.UNAVAILABLE
+        val marker="Mobile data preferred UIDs:"
+        val uidLines=section.lineSequence().dropWhile{!it.trim().startsWith(marker)}.iterator()
+        if(!uidLines.hasNext())return RoutingAuditResult.UNAVAILABLE
+        val header=uidLines.next().trim().substringAfter(marker).trim()
+        val line=header.ifEmpty{if(uidLines.hasNext())uidLines.next().trim()else ""}
         if(line.length>65536||line.length<2||!((line.startsWith("{")&&line.endsWith("}"))||(line.startsWith("[")&&line.endsWith("]"))))return RoutingAuditResult.UNAVAILABLE
         val body=line.substring(1,line.length-1).trim()
         val actual=if(body.isEmpty())emptySet()else body.split(',').map{it.trim().toIntOrNull()?:return RoutingAuditResult.UNAVAILABLE}.toSet()
@@ -49,10 +52,11 @@ internal object RoutingAuditParser{
 }
 internal object RoutingAudit {
     suspend fun inspect(c:Context,expected:Set<Int>,mobileId:Int):RoutingAuditResult {
-        if(expected.isEmpty()||expected.size>4096||mobileId<=0||!PrivilegeAudit.authorized()||
-            runCatching{Shizuku.checkRemotePermission("android.permission.DUMP")}.getOrDefault(-1)!=PackageManager.PERMISSION_GRANTED)return RoutingAuditResult.UNAVAILABLE
+        if(expected.isEmpty()||expected.size>4096||mobileId<=0){ShieldState.log("Route audit: invalid expected policy or network id");return RoutingAuditResult.UNAVAILABLE}
+        if(!PrivilegeAudit.authorized()){ShieldState.log("Route audit: Shizuku unauthorized");return RoutingAuditResult.UNAVAILABLE}
+        // The fixed shell service reports its actual DUMP result; a remote precheck can be inconclusive.
         val args=Shizuku.UserServiceArgs(ComponentName(c,NetworkGrantService::class.java))
-            .processNameSuffix("network_grant").version(2).daemon(false)
+            .processNameSuffix("network_grant").version(3).daemon(false)
         val pending=CompletableDeferred<IBinder>()
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,service:IBinder){pending.complete(service)}
@@ -68,7 +72,9 @@ internal object RoutingAudit {
                     data.writeIntArray(expected.sorted().toIntArray());data.writeInt(mobileId)
                     if(!binder.transact(NetworkGrantService.AUDIT,data,reply,0)){ShieldState.log("Route audit: unsupported transaction");return@withContext RoutingAuditResult.UNAVAILABLE}
                     reply.readException()
-                    RoutingAuditResult.entries.getOrNull(reply.readInt())?:RoutingAuditResult.UNAVAILABLE
+                    val result=RoutingAuditResult.entries.getOrNull(reply.readInt())?:RoutingAuditResult.UNAVAILABLE
+                    if(reply.dataAvail()>0)ShieldState.log("Route audit: "+(reply.readString()?:"no detail").take(100))
+                    result
                 }finally{data.recycle();reply.recycle()}
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}

@@ -24,13 +24,17 @@ class NetworkGrantService : Binder() {
         val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),4096)
         check(packages?.lineSequence()?.map{it.trim()}?.filter{it.startsWith("package:")}?.toSet()==setOf("package:dev.n2k02.nshield"))
         if(code==AUDIT){
-            check(data.dataAvail()<=65536)
-            val expected=data.createIntArray()?.takeIf{it.size in 1..4096&&it.all{n->n>=0}}?.toSet()?:emptySet()
+            val start=data.dataPosition()
+            check(data.dataAvail() in 8..16400)
+            val count=data.readInt()
+            check(count in 1..4096&&data.dataAvail()==count*4+4)
+            data.setDataPosition(start)
+            val expected=data.createIntArray()?.takeIf{it.all{n->n>=0}}?.toSet()?:emptySet()
             val mobileId=data.readInt()
-            val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","3","connectivity","--short"),524288)
+            val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","5","connectivity","--short"),262144,true)
             val result=dump?.let{RoutingAuditParser.parse(it,expected,mobileId)}?:RoutingAuditResult.UNAVAILABLE
-            if(result==RoutingAuditResult.UNAVAILABLE)android.util.Log.i("NShield","Route audit detail: "+when{dump==null->"framework dump failed";!dump.contains("Current network preferences:")->"preferences section absent";!dump.contains("Current Networks:")->"incomplete dump";!dump.contains("Mobile data preferred UIDs:")->"UID preference section absent";else->"unrecognized route format"})
-            reply?.writeNoException();reply?.writeInt(result.ordinal);return true
+            val detail=when{dump==null->"framework dump failed or incomplete";dump.contains("Permission Denial",true)->"framework DUMP permission denied";!dump.contains("Current network preferences:")->"preferences section absent";!dump.contains("Current Networks:")->"incomplete preference section";!dump.contains("Mobile data preferred UIDs:")->"UID preference section absent";result==RoutingAuditResult.UNAVAILABLE->"unrecognized route format";else->"framework preference section parsed"}
+            reply?.writeNoException();reply?.writeInt(result.ordinal);reply?.writeString(detail);return true
         }
         val process=ProcessBuilder("/system/bin/pm","grant","--user","0",
             "dev.n2k02.nshield","android.permission.WRITE_SECURE_SETTINGS").redirectErrorStream(true).start()
@@ -40,7 +44,7 @@ class NetworkGrantService : Binder() {
         val ok=try{process.waitFor(5,TimeUnit.SECONDS)&&process.exitValue()==0}finally{process.destroyForcibly();drain.interrupt()}
         reply?.writeNoException();reply?.writeInt(if(ok)1 else 0);return true
     }
-    private fun boundedCommand(command:List<String>,limit:Int):String?=runCatching{
+    private fun boundedCommand(command:List<String>,limit:Int,preferencePrefix:Boolean=false):String?=runCatching{
         val p=ProcessBuilder(command).redirectErrorStream(true).start()
         p.outputStream.close()
         val output=ByteArrayOutputStream(minOf(limit,4096))
@@ -57,9 +61,13 @@ class NetworkGrantService : Binder() {
             }}
         }.apply{isDaemon=true;start()}
         try{
-            if(!p.waitFor(4,TimeUnit.SECONDS)||p.exitValue()!=0)return@runCatching null
+            if(!p.waitFor(if(preferencePrefix)7 else 4,TimeUnit.SECONDS)||p.exitValue()!=0)return@runCatching null
             reader.join(500)
-            if(reader.isAlive||truncated.get())null else output.toString("UTF-8")
+            if(reader.isAlive)null else {
+                val captured=output.toString("UTF-8")
+                // Only accept a truncated dump when the complete preference section precedes the boundary.
+                if(truncated.get()&&(!preferencePrefix||!captured.contains("Current network preferences:")||!captured.contains("\nCurrent Networks:")))null else captured
+            }
         }finally{p.destroyForcibly();reader.interrupt()}
     }.getOrNull()
     companion object {
