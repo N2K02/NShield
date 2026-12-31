@@ -41,6 +41,7 @@ class NativeRoutingService:Service(){
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+            ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
             Shizuku.addBinderDeadListener(death)
             request(NetworkCapabilities.TRANSPORT_WIFI)
             request(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -79,7 +80,7 @@ class NativeRoutingService:Service(){
         if(changed)ShieldState.log("System links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
     }
     private suspend fun session(manual:Boolean){
-        val wm=InterfaceMeter();val mm=InterfaceMeter()
+        val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter()
         try{
             val deadline=SystemClock.elapsedRealtime()+25_000
             while(true){
@@ -144,8 +145,12 @@ class NativeRoutingService:Service(){
                     nextProbe=SystemClock.elapsedRealtime()+if(failedChecks>0)3000 else 30_000
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
-                ShieldState.nativeWifi.value=wm.sample(samples.first)
-                ShieldState.nativeMobile.value=mm.sample(samples.second)
+                val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
+                ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
+                val previous=ShieldState.linkActivity.value
+                val current=activity.sample(wt?.let{it.rxBytes+it.txBytes},mt?.let{it.rxBytes+it.txBytes},SystemClock.elapsedRealtime())
+                ShieldState.linkActivity.value=current
+                if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
                 delay(1000)
             }
         }catch(e:CancellationException){throw e}
@@ -168,6 +173,7 @@ class NativeRoutingService:Service(){
         wifi=null;mobile=null
         ShieldState.nativeActive.value=false;ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
         ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+        ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
         ShieldState.status.value="Stopped"
         ShieldState.internetHealth.value="Not checked"
         stopForeground(STOP_FOREGROUND_REMOVE)

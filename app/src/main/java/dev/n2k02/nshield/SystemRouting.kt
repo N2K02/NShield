@@ -136,14 +136,22 @@ class SystemRouting(private val context:Context) {
             val existing=UidPreference.parse(before)?:return "Existing policy could not be safely parsed."
             val fixed=existing.intersect(byUid.keys)
             if(fixed.size==byUid.size)return "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
-            val ids=NativeCore.distribute(byUid.keys.toIntArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
-                ?.toSet()?:return "Native planner failed."
+            val usageEnabled=context.getSharedPreferences("shield",Context.MODE_PRIVATE).getBoolean("usageAware",false)
+            val demand=if(usageEnabled)UsageDemand.read(context,byUid.keys)else null
+            val uidList=byUid.keys.toIntArray()
+            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
+                else NativeCore.distribute(uidList,fixed.toIntArray(),active.linkDownstreamBandwidthKbps,cell)
+            val ids=resultIds?.toSet()?:return "Native planner failed."
             if(ids.isEmpty())return "Existing preferences already meet the initial app-count target. No change made."
             if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return "Planner did not produce a safe two-link split."
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
             if(read()!=before)return "System preference changed externally; retry."
             val result=apply(selected,excluded,managed)
+            if(pending&&journalMatches()){
+                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true)
+                ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size))
+            }
             if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Cellular capacity unknown: equal-weight plan." else "Weighted by Android link estimates.")
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
@@ -167,6 +175,7 @@ class SystemRouting(private val context:Context) {
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return "Write or verification failed. Use Restore to resolve the saved journal."
             }
+            ShieldState.routePlan.value=RoutePlan(ids.size,-1,"Manual preference",true)
             "System preference saved for "+ids.size+" apps; verify actual traffic on device."
         }catch(_:Exception){"System rejected the setting. Check Restore if a journal exists."}
     }

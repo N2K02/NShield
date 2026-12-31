@@ -106,3 +106,20 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_matchesDns(env:JNIEnv,_
     let a=env.convert_byte_array(a).ok();
     u8::from(q.as_deref().zip(a.as_deref()).is_some_and(|(q,a)|dns::matches(q,a)))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeWeighted(env:JNIEnv,_:JClass,uids:jni::objects::JIntArray,weights:jni::objects::JLongArray,existing:jni::objects::JIntArray,wifi:i32,cell:i32)->jni::sys::jintArray{
+    fn ints(e:&JNIEnv,a:&jni::objects::JIntArray)->Option<Vec<i32>>{
+        let n=e.get_array_length(a).ok()?;if !(0..=10000).contains(&n){return None;}
+        let mut v=vec![0;n as usize];e.get_int_array_region(a,0,&mut v).ok()?;Some(v)
+    }
+    let Some(ids)=ints(&env,&uids)else{return null_mut()};
+    let Some(fixed)=ints(&env,&existing)else{return null_mut()};
+    if env.get_array_length(&weights).ok()!=Some(ids.len() as i32){return null_mut();}
+    let mut bytes=vec![0i64;ids.len()];
+    if env.get_long_array_region(&weights,0,&mut bytes).is_err(){return null_mut();}
+    let result=distribution::plan_weighted(&ids,&bytes,&fixed,wifi.max(0)as u32,cell.max(0)as u32);
+    let Ok(out)=env.new_int_array(result.len() as i32)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
+    out.into_raw()
+}

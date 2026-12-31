@@ -47,7 +47,7 @@ internal object TrafficMetrics {
 
 @Composable
 internal fun SectionHeading(text:String){
-    Text(text,Modifier.padding(start=12.dp,top=8.dp,bottom=4.dp),style=MaterialTheme.typography.labelLarge,
+    Text(text,Modifier.padding(start=12.dp,top=12.dp,bottom=4.dp),style=MaterialTheme.typography.labelLarge,
         color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.SemiBold)
 }
 
@@ -82,7 +82,11 @@ internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,by
             Text(if(ready)"Available" else "Not acquired",style=MaterialTheme.typography.labelMedium,
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
             Text(if(nativeMode&&nativeTraffic==null)"—" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps+nativeTraffic.upMbps else rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-            Text(if(nativeMode){nativeTraffic?.let{"↓ "+TrafficMetrics.speed(it.downMbps)+" • ↑ "+TrafficMetrics.speed(it.upMbps)}?:"Interface data unavailable"} else TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(nativeMode&&nativeTraffic!=null){
+                Text("↓ "+TrafficMetrics.speed(nativeTraffic.downMbps),style=MaterialTheme.typography.bodySmall)
+                Text("↑ "+TrafficMetrics.speed(nativeTraffic.upMbps),style=MaterialTheme.typography.bodySmall)
+                Text(TrafficMetrics.bytes(nativeTraffic.rxBytes+nativeTraffic.txBytes)+" observed",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }else Text(if(nativeMode)"Interface data unavailable" else TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

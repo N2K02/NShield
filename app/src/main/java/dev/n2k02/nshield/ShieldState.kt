@@ -1,6 +1,8 @@
 package dev.n2k02.nshield
 import kotlinx.coroutines.flow.MutableStateFlow
 object ShieldState {
+    internal val routePlan = MutableStateFlow<RoutePlan?>(null)
+    internal val linkActivity = MutableStateFlow(LinkActivity("Waiting for traffic",false))
     val nativeActive = MutableStateFlow(false)
     internal val nativeWifi = MutableStateFlow<InterfaceTraffic?>(null)
     internal val nativeMobile = MutableStateFlow<InterfaceTraffic?>(null)

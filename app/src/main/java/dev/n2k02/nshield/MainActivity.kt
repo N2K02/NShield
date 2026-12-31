@@ -158,6 +158,8 @@ class MainActivity : ComponentActivity() {
         val internetHealth by ShieldState.internetHealth.collectAsState()
         val forwardActive by ShieldState.forwardActive.collectAsState()
         val nativeActive by ShieldState.nativeActive.collectAsState()
+        val routePlan by ShieldState.routePlan.collectAsState()
+        val linkActivity by ShieldState.linkActivity.collectAsState()
         val nativeWifi by ShieldState.nativeWifi.collectAsState()
         val nativeMobile by ShieldState.nativeMobile.collectAsState()
         LaunchedEffect(status,nativeActive){systemPending=systemRouting.pending}
@@ -177,6 +179,9 @@ class MainActivity : ComponentActivity() {
         var resolver by remember { mutableStateOf(DnsCatalog.selected(prefs)) }
         var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
         var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
+        var usageAware by remember { mutableStateOf(prefs.getBoolean("usageAware",false)) }
+        var usageAllowed by remember { mutableStateOf(false) }
+        LaunchedEffect(page){lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){usageAllowed=withContext(Dispatchers.IO){UsageDemand.allowed(this@MainActivity)}}}
         var nativeMode by remember { mutableStateOf(prefs.getBoolean("nativeMode",true)) }
         var cellular by remember { mutableStateOf(prefs.getBoolean("dnsCellularFailover",false)) }
         var appSearch by rememberSaveable { mutableStateOf("") }
@@ -209,8 +214,8 @@ class MainActivity : ComponentActivity() {
                     wifiSpeed=TrafficMetrics.mbps(nw,w,nt-t);mobileSpeed=TrafficMetrics.mbps(nm,m,nt-t);w=nw;m=nm;t=nt}
             }
         }
-        LaunchedEffect(page,active) {
-            if (page != "Home" || !NativeCore.available) return@LaunchedEffect
+        LaunchedEffect(page,active,nativeActive) {
+            if (page != "Home" || !NativeCore.available || nativeActive) return@LaunchedEffect
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var rx=TrafficStats.getTotalRxBytes(); var tx=TrafficStats.getTotalTxBytes(); var at=SystemClock.elapsedRealtime()
             while (true) {
@@ -293,10 +298,21 @@ class MainActivity : ComponentActivity() {
                             LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifiReady,wifiSpeed,forwardWifi,Modifier.weight(1f),nativeWifi,nativeActive||(!active&&nativeMode))
                             LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobileReady,mobileSpeed,forwardMobile,Modifier.weight(1f),nativeMobile,nativeActive||(!active&&nativeMode))
                         }
+                        if(nativeActive){
+                            SettingsGroup{
+                                StatusTile("Routing status",if(routePlan?.settingsVerified==true)"Preferences saved and read back" else "Waiting for configuration",routePlan?.settingsVerified==true)
+                                StatusTile("Dual-link traffic",linkActivity.label,linkActivity.bothObserved)
+                                routePlan?.let{plan->
+                                    ValueTile("Mobile-preferred apps",plan.mobile.toString())
+                                    if(plan.defaultRoute>=0)ValueTile("Default-route apps",plan.defaultRoute.toString())
+                                    ValueTile("Planning method",plan.method)
+                                }
+                            }
+                        }
                         SettingsGroup{
                             if(!nativeActive&&!nativeMode)ListItem(headlineContent={Text("Opened connections")},supportingContent={Text("TCP and UDP • current / last session")},leadingContent={Icon(Icons.Rounded.SwapHoriz,null)},trailingContent={Text(forwardFlows.toString(),style=MaterialTheme.typography.titleLarge)})
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
-                            ListItem(headlineContent={Text("Device traffic estimate")},supportingContent={Text(networkSummary)},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Text(rate,style=MaterialTheme.typography.bodySmall)})
+                            if(!nativeActive)ListItem(headlineContent={Text("Device traffic estimate")},supportingContent={Text(networkSummary)},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Text(rate,style=MaterialTheme.typography.bodySmall)})
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
                             SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} saved • normal network routing",{appSearch="";page="Excluded apps"})
                         }
@@ -404,6 +420,15 @@ class MainActivity : ComponentActivity() {
                             StatusTile("Session",if(nativeActive)status else if(systemPending)"Previous preferences need restoring" else "Stopped",nativeActive)
                         }
                         Button(enabled=!systemBusy&&(needsStop||ready),onClick={if(needsStop)requestStop()else startNative()},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){Text(if(needsStop)"Stop & restore" else "Start automatic distribution")}
+                        SectionHeading("Automatic balancing")
+                        SettingsGroup{
+                            ListItem(headlineContent={Text("Usage-aware balancing")},supportingContent={Text("Use recent app traffic to spread busy apps across both links.")},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Switch(checked=usageAware,enabled=!needsStop&&!systemBusy,onCheckedChange={usageAware=it;prefs.edit().putBoolean("usageAware",it).apply()})})
+                            if(usageAware&&!usageAllowed)SettingsTile(Icons.Rounded.Security,"Allow usage access","Optional Android permission; otherwise use app-count balancing.",{
+                                runCatching{startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))}.onFailure{ShieldState.notice.value="Usage access settings unavailable"}
+                            })
+                            if(usageAware&&usageAllowed)StatusTile("Usage access","Granted • recent 24-hour traffic only",true)
+                        }
+                        Text("A new plan is calculated on Start. Existing connections are not repeatedly moved. No data quota.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         SectionHeading("Manual distribution")
                         SettingsGroup{
                             SettingsTile(Icons.Rounded.Apps,"Mobile-preferred apps","${(mobileApps-excluded).size} eligible selected",{appSearch="";page="Mobile apps"})

@@ -1,0 +1,65 @@
+package dev.n2k02.nshield
+import android.app.AppOpsManager
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.os.Process
+
+/** Optional user-granted historical traffic data, sampled once at Start. */
+internal object UsageDemand {
+    fun allowed(c:Context):Boolean=runCatching{
+        val ops=c.getSystemService(AppOpsManager::class.java)
+        @Suppress("DEPRECATION")
+        ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,Process.myUid(),c.packageName)==AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+    @Suppress("DEPRECATION")
+    fun read(c:Context,eligible:Set<Int>):Map<Int,Long>?{
+        if(!allowed(c)||eligible.isEmpty())return null
+        val manager=c.getSystemService(NetworkStatsManager::class.java)
+        val end=System.currentTimeMillis();val start=end-24*60*60*1000L
+        val totals=mutableMapOf<Int,Long>()
+        return runCatching{
+            for(type in listOf(ConnectivityManager.TYPE_WIFI,ConnectivityManager.TYPE_MOBILE)){
+                val stats=manager.querySummary(type,null,start,end)?:return null
+                try{
+                    val bucket=NetworkStats.Bucket()
+                    var count=0
+                    while(stats.hasNextBucket()&&count++<100_000){
+                        if(!stats.getNextBucket(bucket))break
+                        if(bucket.uid !in eligible)continue
+                        val previous=totals[bucket.uid]?:0L
+                        totals[bucket.uid]=previous+bucket.rxBytes.coerceIn(0,Long.MAX_VALUE-previous)
+                        val rx=totals.getValue(bucket.uid)
+                        totals[bucket.uid]=rx+bucket.txBytes.coerceIn(0,Long.MAX_VALUE-rx)
+                    }
+                    if(stats.hasNextBucket())return null
+                }finally{stats.close()}
+            }
+            totals.takeIf{it.values.any{n->n>0}}
+        }.getOrNull()
+    }
+}
+internal data class RoutePlan(val mobile:Int,val defaultRoute:Int,val method:String,val settingsVerified:Boolean)
+internal data class LinkActivity(val label:String,val bothObserved:Boolean)
+internal class LinkActivityMeter{
+    private var lastWifi:Long?=null
+    private var lastMobile:Long?=null
+    private var wifiAt:Long?=null
+    private var mobileAt:Long?=null
+    fun sample(wifi:Long?,mobile:Long?,now:Long):LinkActivity{
+        val w=lastWifi;val m=lastMobile
+        if(wifi==null||w==null||wifi<w)wifiAt=null else if(wifi-w>=32768)wifiAt=now
+        if(mobile==null||m==null||mobile<m)mobileAt=null else if(mobile-m>=32768)mobileAt=now
+        lastWifi=wifi;lastMobile=mobile
+        val wa=wifiAt?.let{now-it in 0..10_000}==true
+        val ma=mobileAt?.let{now-it in 0..10_000}==true
+        return LinkActivity(when{
+            wifi==null||mobile==null->"Interface counters unavailable"
+            wa&&ma->"Traffic observed on both links"
+            wa->"Wi-Fi traffic observed"
+            ma->"Mobile traffic observed"
+            else->"Waiting for application traffic"
+        },wa&&ma)
+    }
+}
