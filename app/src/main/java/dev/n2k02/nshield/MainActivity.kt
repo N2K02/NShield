@@ -117,11 +117,11 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
     @Composable private fun Screen() {
         var page by rememberSaveable { mutableStateOf("Home") }
+        val pageScroll=key(page){rememberScrollState()}
         val systemRouting=remember { SystemRouting(this@MainActivity) }
         var systemPending by remember { mutableStateOf(systemRouting.pending) }
         var privileges by remember { mutableStateOf<PrivilegeState?>(null) }
         var permissionRefresh by remember { mutableIntStateOf(0) }
-        var systemMessage by remember { mutableStateOf("") }
         var systemBusy by remember { mutableStateOf(false) }
         val systemScope=rememberCoroutineScope()
         fun refreshPrivileges(){permissionRefresh++}
@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
                         else if(mobile){mobileApps=next;prefs.edit().putStringSet("mobileApps",next).apply()}
                         else{selected=next;prefs.edit().putStringSet("blockedApps",next).apply()}
                     },modifier=Modifier.padding(pad))
-            } else Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            } else Column(Modifier.padding(pad).fillMaxSize().verticalScroll(pageScroll).padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(page) {
                     "Home" -> {
                         Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),
@@ -298,7 +298,7 @@ class MainActivity : ComponentActivity() {
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
                             SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} saved • normal network routing",{appSearch="";page="Excluded apps"})
                         }
-                        Text(if(nativeActive||nativeMode)"System mode distributes apps, not individual sockets. Interface counters include all device traffic." else "New connections can use either link. Existing connections may reconnect when a link is lost.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if(nativeActive||(!active&&nativeMode))"System mode distributes apps, not individual sockets. Interface counters include all device traffic." else "New connections can use either link. Existing connections may reconnect when a link is lost.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
                             SettingsTile(Icons.Rounded.Notifications,"Enable notifications","Show accelerator status and Stop action",{notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)})
                         }

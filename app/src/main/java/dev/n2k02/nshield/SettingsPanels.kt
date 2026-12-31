@@ -1,4 +1,8 @@
 package dev.n2k02.nshield
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,8 +25,8 @@ import androidx.compose.ui.unit.dp
 }
 @Composable internal fun ChoiceTile(icon:ImageVector,title:String,description:String,selected:Boolean,enabled:Boolean,onClick:()->Unit){
     ListItem(headlineContent={Text(title)},supportingContent={Text(description)},leadingContent={Icon(icon,null)},
-        trailingContent={RadioButton(selected=selected,onClick=onClick,enabled=enabled)},
-        modifier=Modifier.clickable(enabled=enabled,onClick=onClick),colors=ListItemDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow))
+        trailingContent={RadioButton(selected=selected,onClick=null,enabled=enabled)},
+        modifier=Modifier.selectable(selected=selected,enabled=enabled,role=Role.RadioButton,onClick=onClick),colors=ListItemDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow))
 }
 @Composable internal fun ValueTile(title:String,value:String){
     ListItem(headlineContent={Text(title)},trailingContent={Text(value,style=MaterialTheme.typography.labelLarge)},colors=ListItemDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow))
@@ -68,23 +72,42 @@ import androidx.compose.ui.unit.dp
     var editing by remember{mutableStateOf<DnsEndpoint?>(null)}
     var dialog by remember{mutableStateOf(false)}
     var deleting by remember{mutableStateOf<DnsEndpoint?>(null)}
+    var testing by remember{mutableStateOf(false)}
+    var testResult by remember(selected.id,selected.endpoint){mutableStateOf("")}
+    val scope=rememberCoroutineScope()
+    val context=LocalContext.current
     InfoCard(Icons.Rounded.Dns,"DNS over HTTPS","Choose a resolver for optional DNS filtering. These URLs do not change DNS in system mode or the local VPN accelerator.")
+    SettingsGroup{
+        ListItem(headlineContent={Text("Selected resolver")},supportingContent={Text(selected.title+"\n"+selected.endpoint)},leadingContent={Icon(Icons.Rounded.CheckCircle,null)})
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={
+                val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DNS URL",selected.endpoint))
+            },modifier=Modifier.weight(1f)){Text("Copy URL")}
+            Button(enabled=editable&&!testing,onClick={scope.launch{
+                testing=true
+                try{testResult=DnsProbe.test(selected)}finally{testing=false}
+            }},modifier=Modifier.weight(1f)){Text(if(testing)"Testing…" else "Test DNS")}
+        }
+        if(testResult.isNotEmpty())Text(testResult,Modifier.padding(12.dp),style=MaterialTheme.typography.bodyMedium)
+        Text("Test sends one example.com query using the current network.",Modifier.padding(12.dp),style=MaterialTheme.typography.bodySmall)
+    }
     SectionHeading("Built-in resolvers")
     SettingsGroup{
-        items.filter{!it.custom}.forEach{item->ChoiceTile(Icons.Rounded.Dns,item.title,item.endpoint,item.id==selected.id,editable){onSelect(item)}}
+        items.filter{!it.custom}.forEach{item->ChoiceTile(Icons.Rounded.Dns,item.title,item.endpoint,item.id==selected.id,editable&&!testing){onSelect(item)}}
     }
     SectionHeading("Custom resolvers")
     SettingsGroup{
         items.filter{it.custom}.forEach{item->
             ChoiceTile(Icons.Rounded.Dns,item.title,item.endpoint,item.id==selected.id,editable){onSelect(item)}
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.End){
-                TextButton(enabled=editable,onClick={editing=item;dialog=true}){Text("Edit")}
-                TextButton(enabled=editable,onClick={deleting=item}){Text("Remove")}
+                TextButton(enabled=editable&&!testing,onClick={editing=item;dialog=true}){Text("Edit")}
+                TextButton(enabled=editable&&!testing,onClick={deleting=item}){Text("Remove")}
             }
         }
         if(items.none{it.custom})ListItem(headlineContent={Text("No custom resolvers yet")},supportingContent={Text("Add a provider using its HTTPS DNS endpoint.")})
     }
-    Button(enabled=editable&&items.count{it.custom}<DnsCatalog.LIMIT,onClick={editing=null;dialog=true},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){
+    Button(enabled=editable&&!testing&&items.count{it.custom}<DnsCatalog.LIMIT,onClick={editing=null;dialog=true},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){
         Icon(Icons.Rounded.Add,null);Spacer(Modifier.width(8.dp));Text("Add DNS resolver")
     }
     if(!editable)Text("Stop the active mode before editing DNS.",style=MaterialTheme.typography.bodySmall)

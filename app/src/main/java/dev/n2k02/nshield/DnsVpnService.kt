@@ -146,7 +146,7 @@ class DnsVpnService : VpnService() {
             connection.setRequestProperty("Accept","application/dns-message")
             connection.setFixedLengthStreamingMode(question.size)
             connection.outputStream.use{it.write(question)}
-            if(connection.responseCode!=200||connection.contentType?.substringBefore(';')?.trim()!="application/dns-message")return null
+            if(connection.responseCode !in 200..299||!connection.contentType.orEmpty().substringBefore(';').trim().equals("application/dns-message",true))return null
             val body=connection.inputStream.use{input->
                 val out=java.io.ByteArrayOutputStream();val b=ByteArray(1024)
                 while(true){val n=input.read(b);if(n==-1)break;if(out.size()+n>4096||!running.get())return null;out.write(b,0,n)}

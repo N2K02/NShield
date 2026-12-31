@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -145,8 +147,8 @@ internal fun AppPicker(title:String,description:String,query:String,onQuery:(Str
                             headlineContent={Text(app.title,maxLines=1,overflow=TextOverflow.Ellipsis)},
                             supportingContent={Text(app.pkg+when{excluded->" • excluded";!app.present->" • not currently visible";else->""},maxLines=2,overflow=TextOverflow.Ellipsis)},
                             leadingContent={AppIcon(app)},
-                            trailingContent={Switch(checked=checked,onCheckedChange={onToggle(app.pkg,it)},enabled=enabled)},
-                            modifier=Modifier.clickable(enabled=enabled){onToggle(app.pkg,!checked)},
+                            trailingContent={Switch(checked=checked,onCheckedChange=null,enabled=enabled)},
+                            modifier=Modifier.toggleable(value=checked,enabled=enabled,role=Role.Switch,onValueChange={onToggle(app.pkg,it)}),
                             colors=ListItemDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)
                         )
                     }

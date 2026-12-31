@@ -51,3 +51,5 @@ Home Stop & restore remains available for a saved routing journal even without a
 
 ## Settings and permission state
 A typed readiness model distinguishes unavailable Shizuku, unauthorized shell, missing app permission and ready status. The page refreshes on resume and Shizuku callbacks; advanced shell grants are informational, not prerequisites. Built-in DNS endpoints are visible and custom HTTPS wire-format POST resolvers can be added, edited and removed while stopped. The existing selected resolver ID is preserved. The resolver affects only optional DNS filtering; no changes are made to system or accelerator DNS. Other settings use grouped cards, explicit mode controls and clear stop/restore states.
+
+DNS settings also expose a copy action and explicit TLS/DoH test of the selected endpoint, using a fixed example.com A question and Rust response matching. Results show response time, not a bandwidth measurement. Selection rows use single selectable/toggleable semantics for accessibility. Scroll position is reset on page navigation.

@@ -99,3 +99,10 @@ mod flow_policy;
     let Ok(a)=env.new_long_array(3)else{return null_mut()};
     if env.set_long_array_region(&a,0,&forward::stats(id)).is_err(){return null_mut()} a.into_raw()
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_matchesDns(env:JNIEnv,_:JClass,q:JByteArray,a:JByteArray)->jni::sys::jboolean {
+    let q=env.convert_byte_array(q).ok();
+    let a=env.convert_byte_array(a).ok();
+    u8::from(q.as_deref().zip(a.as_deref()).is_some_and(|(q,a)|dns::matches(q,a)))
+}
