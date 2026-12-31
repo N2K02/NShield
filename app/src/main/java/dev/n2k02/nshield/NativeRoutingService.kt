@@ -40,6 +40,7 @@ class NativeRoutingService:Service(){
             check(ShieldState.status.value=="Starting native routing"&&!ShieldState.forwardActive.value)
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
+            ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
             ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
             ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
             ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
@@ -98,12 +99,13 @@ class NativeRoutingService:Service(){
             ShieldState.internetHealth.value="Checking physical networks"
             val healthy=withContext(Dispatchers.IO){
                 coroutineScope{
-                    val w=async{InternetHealth.probe(wifiBefore)}
-                    val m=async{InternetHealth.probe(mobileBefore)}
-                    w.await()&&m.await()
+                    val w=async{InternetHealth.measure(wifiBefore)}
+                    val m=async{InternetHealth.measure(mobileBefore)}
+                    w.await() to m.await()
                 }
             }
-            check(healthy&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
+            ShieldState.wifiHealth.value=healthy.first;ShieldState.mobileHealth.value=healthy.second
+            check(healthy.first.reachable&&healthy.second.reachable&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
             ShieldState.internetHealth.value="Both physical links reachable"
             val prefs=getSharedPreferences("shield",Context.MODE_PRIVATE)
             val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
@@ -134,9 +136,18 @@ class NativeRoutingService:Service(){
             var lastGood=SystemClock.elapsedRealtime()
             var nextProbe=0L
             var failedChecks=0
+            var nextAudit=SystemClock.elapsedRealtime()+90_000
+            var auditedMobile=mobileBefore
+            var auditedWifi=wifiBefore
+            var failedAudits=0
+            var nextPolicyCheck=0L
             while(currentCoroutineContext().isActive){
                 if(hasVpn())error("Another VPN became active")
-                if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
+                val now=SystemClock.elapsedRealtime()
+                if(now>=nextPolicyCheck){
+                    if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
+                    nextPolicyCheck=now+5000
+                }
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
                 val both=w!=null&&m!=null
                 ShieldState.status.value=if(both)"System routing • both links" else "System routing • one link unavailable"
@@ -146,18 +157,32 @@ class NativeRoutingService:Service(){
                     val wifiNetwork=w.network;val mobileNetwork=m.network
                     val good=withContext(Dispatchers.IO){
                         coroutineScope{
-                            val a=async{InternetHealth.probe(wifiNetwork)}
-                            val b=async{InternetHealth.probe(mobileNetwork)}
-                            a.await()&&b.await()
+                            val a=async{InternetHealth.measure(wifiNetwork)}
+                            val b=async{InternetHealth.measure(mobileNetwork)}
+                            a.await() to b.await()
                         }
                     }
                     if(valid(wifi)?.network==wifiNetwork&&valid(mobile)?.network==mobileNetwork){
-                        failedChecks=if(good)0 else failedChecks+1
-                        ShieldState.internetHealth.value=if(good)"Both physical links reachable" else "Internet check failed • retrying"
-                        ShieldState.log("System physical internet check: "+if(good)"passed" else "failed")
+                        ShieldState.wifiHealth.value=good.first;ShieldState.mobileHealth.value=good.second
+                        val ok=good.first.reachable&&good.second.reachable
+                        failedChecks=if(ok)0 else failedChecks+1
+                        ShieldState.internetHealth.value=if(ok)"Both physical links reachable" else "Internet check failed • retrying"
+                        ShieldState.log("System physical internet check: "+if(ok)"passed" else "failed")
                         if(failedChecks>=2)error("Internet check failed; restoring original routing")
                     }
                     nextProbe=SystemClock.elapsedRealtime()+if(failedChecks>0)3000 else 30_000
+                }
+                if(w!=null&&m!=null&&(SystemClock.elapsedRealtime()>=nextAudit||auditedMobile!=m.network||auditedWifi!=w.network)){
+                    val id=m.network.toString().toIntOrNull()?:-1
+                    val currentAudit=RoutingAudit.inspect(this,expected,id)
+                    if(valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network){
+                        ShieldState.frameworkAudit.value=currentAudit
+                        failedAudits=if(currentAudit.unhealthy)failedAudits+1 else 0
+                        ShieldState.log("System route audit: "+currentAudit.label)
+                        if(failedAudits>=2)error("Android routing verification failed; restoring original routing")
+                        auditedMobile=m.network;auditedWifi=w.network
+                        nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else 90_000
+                    }
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
@@ -191,6 +216,7 @@ class NativeRoutingService:Service(){
         ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
         ShieldState.status.value="Stopped"
         ShieldState.internetHealth.value="Not checked"
+        ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
     private fun requestStop(){

@@ -159,6 +159,9 @@ class MainActivity : ComponentActivity() {
         val forwardActive by ShieldState.forwardActive.collectAsState()
         val nativeActive by ShieldState.nativeActive.collectAsState()
         val routePlan by ShieldState.routePlan.collectAsState()
+        val forwarding by ShieldState.forwarding.collectAsState()
+        val wifiHealth by ShieldState.wifiHealth.collectAsState()
+        val mobileHealth by ShieldState.mobileHealth.collectAsState()
         val frameworkAudit by ShieldState.frameworkAudit.collectAsState()
         val linkActivity by ShieldState.linkActivity.collectAsState()
         val nativeWifi by ShieldState.nativeWifi.collectAsState()
@@ -312,7 +315,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         SettingsGroup{
-                            if(!nativeActive&&!nativeMode)ListItem(headlineContent={Text("Opened connections")},supportingContent={Text("TCP and UDP • current / last session")},leadingContent={Icon(Icons.Rounded.SwapHoriz,null)},trailingContent={Text(forwardFlows.toString(),style=MaterialTheme.typography.titleLarge)})
+                            if(forwardActive){
+                                ValueTile("Active connections",(forwarding.wifiFlows+forwarding.mobileFlows).toString())
+                                ValueTile("Opened connections",forwardFlows.toString())
+                                ValueTile("Connection failures",forwarding.failed.toString())
+                            }
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
                             if(!nativeActive)ListItem(headlineContent={Text("Device traffic estimate")},supportingContent={Text(networkSummary)},leadingContent={Icon(Icons.Rounded.BarChart,null)},trailingContent={Text(rate,style=MaterialTheme.typography.bodySmall)})
                             HorizontalDivider(Modifier.padding(horizontal=16.dp))
@@ -390,7 +397,19 @@ class MainActivity : ComponentActivity() {
                             ValueTile("Internet health",internetHealth)
                             StatusTile("Wi-Fi",if(wifiReady)"Available" else "Not acquired",wifiReady)
                             StatusTile("Mobile data",if(mobileReady)"Available" else "Not acquired",mobileReady)
+                            if(nativeActive){
+                                ValueTile("Wi-Fi HTTPS response",wifiHealth?.httpsMs?.let{"$it ms"}?:"Unavailable")
+                                ValueTile("Mobile HTTPS response",mobileHealth?.httpsMs?.let{"$it ms"}?:"Unavailable")
+                            }
+                            if(forwardActive){
+                                ValueTile("Wi-Fi TCP connect estimate",forwarding.wifiConnectMs.takeIf{it>0}?.let{"$it ms"}?:"—")
+                                ValueTile("Mobile TCP connect estimate",forwarding.mobileConnectMs.takeIf{it>0}?.let{"$it ms"}?:"—")
+                                ValueTile("Wi-Fi download / upload",TrafficMetrics.bytes(forwarding.wifiDown)+" / "+TrafficMetrics.bytes(forwarding.wifiUp))
+                                ValueTile("Mobile download / upload",TrafficMetrics.bytes(forwarding.mobileDown)+" / "+TrafficMetrics.bytes(forwarding.mobileUp))
+                            }
                         }
+                        SectionHeading("Connection test")
+                        LinkBenchmarkPanel(nativeActive&&wifiReady&&mobileReady)
                         SectionHeading("Optional DNS filtering")
                         SettingsGroup{
                             ListItem(headlineContent={Text("Cellular DNS fallback")},supportingContent={Text("Retry failed encrypted DNS requests over mobile data.")},leadingContent={Icon(Icons.Rounded.Dns,null)},trailingContent={Switch(checked=cellular,enabled=!needsStop&&!systemBusy,onCheckedChange={cellular=it;prefs.edit().putBoolean("dnsCellularFailover",it).apply()})})

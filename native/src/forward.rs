@@ -1,10 +1,10 @@
-//! Experimental Android local forwarding. Android VPN excludes this process;
+//! Experimental Android local forwarding. Android VPN includes this process for health checks;
 //! every outbound socket is also protected and bound before connecting.
 //! No remote relay, payload logging or TLS interception.
-use crate::flow_policy::{Links,candidates};
+use crate::flow_policy::{Links,Quality,candidates,effective_capacity};
 use futures::{SinkExt,StreamExt};
 use jni::{JNIEnv,JavaVM,objects::GlobalRef};
-use std::{collections::HashMap,io,net::SocketAddr,os::fd::{AsRawFd,FromRawFd,OwnedFd},sync::{Arc,Mutex,OnceLock,atomic::{AtomicU64,Ordering}},time::Duration};
+use std::{collections::HashMap,io,net::SocketAddr,os::fd::{AsRawFd,FromRawFd,OwnedFd},sync::{Arc,Mutex,OnceLock,atomic::{AtomicU64,Ordering}},time::{Duration,Instant}};
 use tokio::{io::{AsyncRead,AsyncReadExt,AsyncWrite,AsyncWriteExt,unix::AsyncFd},net::{TcpSocket,TcpStream,UdpSocket},sync::{mpsc,Semaphore},time::timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -16,21 +16,48 @@ const UDP_MAX:usize=256;
 const TCP_MAX:usize=256;
 struct Session{
     id:i64,links:Mutex<Links>,cancel:CancellationToken,ticket:AtomicU64,
-    wifi:AtomicU64,mobile:AtomicU64,flows:AtomicU64,
+    wifi:Arc<LinkStats>,mobile:Arc<LinkStats>,flows:AtomicU64,failed:AtomicU64,
 }
+#[derive(Default)]
+struct LinkStats {
+    up:AtomicU64,down:AtomicU64,active:AtomicU64,connect_ms:AtomicU64,failures:AtomicU64,
+}
+impl LinkStats{
+    fn quality(&self)->Quality{
+        Quality{active:self.active.load(Ordering::Relaxed),connect_ms:self.connect_ms.load(Ordering::Relaxed),failures:self.failures.load(Ordering::Relaxed)}
+    }
+    fn connected(&self,ms:u64){
+        let old=self.connect_ms.load(Ordering::Relaxed);
+        self.connect_ms.store(if old==0{ms.max(1)}else{(old*3+ms.max(1))/4},Ordering::Relaxed);
+        self.failures.store(0,Ordering::Relaxed);
+    }
+    fn failure(&self){let _=self.failures.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|Some((n+1).min(5)));}
+    fn sum(&self)->u64{self.up.load(Ordering::Relaxed).saturating_add(self.down.load(Ordering::Relaxed))}
+    fn add(&self,n:usize,up:bool){(if up{&self.up}else{&self.down}).fetch_add(n as u64,Ordering::Relaxed);}
+}
+struct FlowLease(Arc<LinkStats>);
+impl FlowLease{
+    fn new(stats:Arc<LinkStats>)->Self{stats.active.fetch_add(1,Ordering::Relaxed);Self(stats)}
+}
+impl Drop for FlowLease{fn drop(&mut self){self.0.active.fetch_sub(1,Ordering::Relaxed);}}
 static CURRENT:OnceLock<Mutex<Option<Arc<Session>>>>=OnceLock::new();
 fn current()->&'static Mutex<Option<Arc<Session>>>{CURRENT.get_or_init(||Mutex::new(None))}
 fn find(id:i64)->Option<Arc<Session>>{current().lock().ok()?.as_ref().filter(|s|s.id==id).cloned()}
 pub fn prepare(id:i64)->bool{
     let Ok(mut c)=current().lock()else{return false};
     if let Some(old)=c.take(){old.cancel.cancel();}
-    *c=Some(Arc::new(Session{id,links:Mutex::new(Links::default()),cancel:CancellationToken::new(),ticket:AtomicU64::new(0),wifi:AtomicU64::new(0),mobile:AtomicU64::new(0),flows:AtomicU64::new(0)}));true
+    *c=Some(Arc::new(Session{id,links:Mutex::new(Links::default()),cancel:CancellationToken::new(),ticket:AtomicU64::new(0),wifi:Arc::new(LinkStats::default()),mobile:Arc::new(LinkStats::default()),flows:AtomicU64::new(0),failed:AtomicU64::new(0)}));true
 }
 pub fn update(id:i64,w:i64,m:i64,wk:i32,mk:i32){
     if let Some(s)=find(id){if let Ok(mut l)=s.links.lock(){*l=Links{wifi:w as u64,mobile:m as u64,wifi_kbps:wk.max(0)as u32,mobile_kbps:mk.max(0)as u32};}}
 }
 pub fn stop(id:i64){if let Some(s)=find(id){s.cancel.cancel();}}
-pub fn stats(id:i64)->[i64;3]{find(id).map(|s|[s.wifi.load(Ordering::Relaxed)as i64,s.mobile.load(Ordering::Relaxed)as i64,s.flows.load(Ordering::Relaxed)as i64]).unwrap_or_default()}
+pub fn stats(id:i64)->[i64;13]{find(id).map(|s|{
+    let v=|a:&AtomicU64|a.load(Ordering::Relaxed).min(i64::MAX as u64)as i64;
+    [s.wifi.sum().min(i64::MAX as u64)as i64,s.mobile.sum().min(i64::MAX as u64)as i64,v(&s.flows),
+    v(&s.wifi.down),v(&s.wifi.up),v(&s.mobile.down),v(&s.mobile.up),v(&s.wifi.active),v(&s.mobile.active),
+    v(&s.wifi.connect_ms),v(&s.mobile.connect_ms),v(&s.failed),v(&s.wifi.failures)+v(&s.mobile.failures)]
+}).unwrap_or_default()}
 struct Protector{vm:JavaVM,service:GlobalRef}
 impl Protector{
     fn protect(&self,fd:i32,handle:u64)->io::Result<()>{
@@ -44,37 +71,48 @@ impl Protector{
     }
 }
 impl Session{
-    fn routes(&self,dst:SocketAddr)->[u64;2]{let l=self.links.lock().map(|x|*x).unwrap_or_default();candidates(l,self.ticket.fetch_add(1,Ordering::Relaxed),dst.ip())}
-    fn counter(&self,handle:u64)->Option<&AtomicU64>{let l=self.links.lock().ok()?;if handle==l.wifi{Some(&self.wifi)}else if handle==l.mobile{Some(&self.mobile)}else{None}}
-    fn count(&self,handle:u64,n:usize){if let Some(c)=self.counter(handle){c.fetch_add(n as u64,Ordering::Relaxed);}}
+    fn routes(&self,dst:SocketAddr)->[u64;2]{
+        let mut l=self.links.lock().map(|x|*x).unwrap_or_default();
+        l.wifi_kbps=effective_capacity(l.wifi_kbps,self.wifi.quality());
+        l.mobile_kbps=effective_capacity(l.mobile_kbps,self.mobile.quality());
+        candidates(l,self.ticket.fetch_add(1,Ordering::Relaxed),dst.ip())
+    }
+    fn metrics(&self,h:u64)->Option<Arc<LinkStats>>{
+        let l=self.links.lock().ok()?;
+        if h!=0&&h==l.wifi{Some(self.wifi.clone())}else if h!=0&&h==l.mobile{Some(self.mobile.clone())}else{None}
+    }
     fn valid(&self,h:u64)->bool{self.links.lock().map(|l|h!=0&&(h==l.wifi||h==l.mobile)).unwrap_or(false)}
 }
-async fn connect_tcp(s:&Session,p:&Protector,dst:SocketAddr)->io::Result<(TcpStream,u64)>{
+async fn connect_tcp(s:&Session,p:&Protector,dst:SocketAddr)->io::Result<(TcpStream,u64,FlowLease)>{
     for h in s.routes(dst){
         if !s.valid(h){continue;}
-        let sock=if dst.is_ipv4(){TcpSocket::new_v4()}else{TcpSocket::new_v6()}?;
-        if p.protect(sock.as_raw_fd(),h).is_err(){continue;}
+        let Some(metrics)=s.metrics(h)else{continue};let lease=FlowLease::new(metrics.clone());let started=Instant::now();
+        let sock=match if dst.is_ipv4(){TcpSocket::new_v4()}else{TcpSocket::new_v6()}{Ok(s)=>s,Err(_)=>{metrics.failure();continue}};
+        if p.protect(sock.as_raw_fd(),h).is_err(){metrics.failure();continue;}
         let _=sock.set_nodelay(true);
         if let Ok(Ok(stream))=timeout(Duration::from_secs(6),sock.connect(dst)).await{
-            if s.valid(h){return Ok((stream,h));}
+            if s.valid(h){metrics.connected(started.elapsed().as_millis().min(60_000)as u64);return Ok((stream,h,lease));}
         }
-    }Err(bad())
+        metrics.failure();
+    }s.failed.fetch_add(1,Ordering::Relaxed);Err(bad())
 }
-async fn connect_udp(s:&Session,p:&Protector,dst:SocketAddr)->io::Result<(UdpSocket,u64)>{
+async fn connect_udp(s:&Session,p:&Protector,dst:SocketAddr)->io::Result<(UdpSocket,u64,FlowLease)>{
     for h in s.routes(dst){
         if !s.valid(h){continue;}
+        let Some(metrics)=s.metrics(h)else{continue};let lease=FlowLease::new(metrics.clone());
         let domain=if dst.is_ipv4(){socket2::Domain::IPV4}else{socket2::Domain::IPV6};
-        let sock=socket2::Socket::new(domain,socket2::Type::DGRAM,Some(socket2::Protocol::UDP))?;
-        if p.protect(sock.as_raw_fd(),h).is_err(){continue;}
-        sock.set_nonblocking(true)?;
-        let udp=UdpSocket::from_std(sock.into())?;
-        if udp.connect(dst).await.is_ok()&&s.valid(h){return Ok((udp,h));}
-    }Err(bad())
+        let sock=match socket2::Socket::new(domain,socket2::Type::DGRAM,Some(socket2::Protocol::UDP)){Ok(s)=>s,Err(_)=>{metrics.failure();continue}};
+        if p.protect(sock.as_raw_fd(),h).is_err(){metrics.failure();continue;}
+        if sock.set_nonblocking(true).is_err(){metrics.failure();continue;}
+        let Ok(udp)=UdpSocket::from_std(sock.into())else{metrics.failure();continue};
+        if udp.connect(dst).await.is_ok()&&s.valid(h){return Ok((udp,h,lease));}
+        metrics.failure();
+    }s.failed.fetch_add(1,Ordering::Relaxed);Err(bad())
 }
-async fn pump<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(mut r:R,mut w:W,s:&Session,h:u64)->io::Result<()>{
+async fn pump<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(mut r:R,mut w:W,metrics:&LinkStats,up:bool)->io::Result<()>{
     let mut b=vec![0;16*1024];
     loop{let n=r.read(&mut b).await?;if n==0{w.shutdown().await?;return Ok(());}
-        w.write_all(&b[..n]).await?;s.count(h,n);}
+        w.write_all(&b[..n]).await?;metrics.add(n,up);}
 }
 async fn tun_read(t:&AsyncFd<OwnedFd>,b:&mut[u8])->io::Result<usize>{
     loop{let mut ready=t.readable().await?;match ready.try_io(|inner|{
@@ -109,10 +147,12 @@ async fn run(fd:OwnedFd,s:Arc<Session>,p:Arc<Protector>)->io::Result<()>{
             let s=tcp_s.clone();let p=tcp_p.clone();
             tokio::spawn(async move{
                 let _permit=permit;
-                if let Ok((mut remote,h))=connect_tcp(&s,&p,dst).await{
+                if let Ok((mut remote,h,lease))=connect_tcp(&s,&p,dst).await{
                     s.flows.fetch_add(1,Ordering::Relaxed);
                     let (cr,cw)=tokio::io::split(&mut client);let (rr,rw)=remote.split();
-                    let _=tokio::try_join!(pump(cr,rw,&s,h),pump(rr,cw,&s,h));
+                    let relay=async{tokio::try_join!(pump(cr,rw,&lease.0,true),pump(rr,cw,&lease.0,false))};
+                    let invalid=async{while s.valid(h){tokio::time::sleep(Duration::from_secs(2)).await;}};
+                    tokio::select!{_=s.cancel.cancelled()=>{},_=invalid=>{},_=relay=>{}}
                 }
             });
         }Err::<(),_>(bad())
@@ -131,15 +171,15 @@ async fn run(fd:OwnedFd,s:Arc<Session>,p:Arc<Protector>)->io::Result<()>{
             flows.insert(key,tx);
             let s=udp_s.clone();let p=udp_p.clone();let out=rtx.clone();
             tokio::spawn(async move{
-                let Ok((sock,h))=connect_udp(&s,&p,dst).await else{return};
+                let Ok((sock,h,lease))=connect_udp(&s,&p,dst).await else{return};
                 s.flows.fetch_add(1,Ordering::Relaxed);
-                let mut b=vec![0;65535];
+                let mut b=vec![0;MTU+1];
                 loop{
                     if !s.valid(h){break;}
                     let step=timeout(Duration::from_secs(90),async{
                         tokio::select!{
-                            data=rx.recv()=>{let Some(data)=data else{return Err(bad())};let n=sock.send(&data).await?;s.count(h,n);},
-                            result=sock.recv(&mut b)=>{let n=result?;s.count(h,n);if n<=MTU-48{out.send((b[..n].to_vec(),dst,src)).await.map_err(|_|bad())?;}}
+                            data=rx.recv()=>{let Some(data)=data else{return Err(bad())};let n=sock.send(&data).await?;lease.0.add(n,true);},
+                            result=sock.recv(&mut b)=>{let n=result?;lease.0.add(n,false);let overhead=if dst.is_ipv4(){28}else{48};if n<=MTU-overhead{out.send((b[..n].to_vec(),dst,src)).await.map_err(|_|bad())?;}}
                         }Ok::<(),io::Error>(())
                     }).await;
                     if !matches!(step,Ok(Ok(()))){break;}

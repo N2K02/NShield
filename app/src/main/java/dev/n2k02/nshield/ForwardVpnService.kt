@@ -50,6 +50,7 @@ class ForwardVpnService:VpnService(){
             check(NativeCore.forwardPrepare(session))
             ShieldState.status.value="Waiting for internet links"
             ShieldState.forwardWifiBytes.value=0;ShieldState.forwardMobileBytes.value=0;ShieldState.forwardFlows.value=0
+            ShieldState.forwarding.value=ForwardMetrics()
             wifiCallback=request(NetworkCapabilities.TRANSPORT_WIFI)
             mobileCallback=request(NetworkCapabilities.TRANSPORT_CELLULAR)
             noLinksAt=SystemClock.elapsedRealtime()
@@ -91,7 +92,7 @@ class ForwardVpnService:VpnService(){
         if(fd==null){
             try{establish(available)}catch(e:Exception){ShieldState.log("Accelerator VPN failed: "+e.javaClass.simpleName);stopSelf();return}
         }else if(lastHandles!=available){
-            setUnderlyingNetworks(available.toTypedArray());lastHandles=available
+            if(!setUnderlyingNetworks(available.toTypedArray())){ShieldState.log("Underlying network update failed");stopSelf();return};lastHandles=available
         }
         ShieldState.status.value=if(w!=null&&m!=null)"Accelerator • Wi-Fi + mobile" else if(w!=null)"Accelerator • Wi-Fi only" else "Accelerator • Mobile only"
         ShieldState.links.value=if(w!=null&&m!=null)"Both links validated" else "Waiting for second validated link"
@@ -106,7 +107,8 @@ class ForwardVpnService:VpnService(){
             if(!check.verified)ShieldState.status.value="Verifying VPN internet"
             if(!probeRunning&&now>=nextProbe)probeVpn(check,now)
         }
-        NativeCore.forwardStats(session)?.takeIf{it.size==3}?.let{
+        NativeCore.forwardStats(session)?.takeIf{it.size==13}?.let{
+            ForwardMetrics.read(it)?.let{m->ShieldState.forwarding.value=m}
             ShieldState.forwardWifiBytes.value=it[0];ShieldState.forwardMobileBytes.value=it[1];ShieldState.forwardFlows.value=it[2]
         }
     }

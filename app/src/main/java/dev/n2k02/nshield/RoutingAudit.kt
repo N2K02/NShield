@@ -24,6 +24,7 @@ internal enum class RoutingAuditResult(val label:String){
 internal object RoutingAuditParser{
     fun parse(text:String,expected:Set<Int>,mobileId:Int):RoutingAuditResult{
         if(expected.isEmpty()||mobileId<=0)return RoutingAuditResult.UNAVAILABLE
+        if(!text.contains("Current Networks:"))return RoutingAuditResult.UNAVAILABLE
         val section=text.substringAfter("Current network preferences:","").substringBefore("Current Networks:")
         if(section.isBlank())return RoutingAuditResult.UNAVAILABLE
         val line=section.lineSequence().dropWhile{it.trim()!="Mobile data preferred UIDs:"}.drop(1).firstOrNull()?.trim()
