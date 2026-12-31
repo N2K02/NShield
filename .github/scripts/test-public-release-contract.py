@@ -69,6 +69,13 @@ class PublicReleaseContract(unittest.TestCase):
         for task in ('testDebugUnitTest', 'lintDebug', 'assembleDebug'):
             self.assertIn(task, validation)
 
+    def test_signed_release_completes_and_verifies_asset(self):
+        build = (ROOT / '.github/workflows/build.yml').read_text()
+        self.assertIn('cancel-in-progress: false', build)
+        self.assertIn('testDebugUnitTest lintDebug', build)
+        self.assertIn('verify-apk.py --published', build)
+        self.assertIn('Check signed APK contents and metadata', build)
+
     def test_both_channels_keep_real_version_metadata(self):
         workflows = [p.read_text() for p in (ROOT / '.github/workflows').glob('*.yml')]
         publishers = [t for t in workflows if '--notes-file release-notes.md' in t or 'body_path: release-notes.md' in t]

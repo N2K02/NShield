@@ -21,13 +21,13 @@ class NetworkGrantService : Binder() {
         val caller=Binder.getCallingUid()
         check(caller in 10000..19999)
         // Resolve the actual binder caller, never trust an app-provided package name.
-        val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),2048)
-        check(packages?.lineSequence()?.map{it.trim()}?.any{it=="package:dev.n2k02.nshield"}==true)
+        val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),4096)
+        check(packages?.lineSequence()?.map{it.trim()}?.filter{it.startsWith("package:")}?.toSet()==setOf("package:dev.n2k02.nshield"))
         if(code==AUDIT){
             check(data.dataAvail()<=65536)
             val expected=data.createIntArray()?.takeIf{it.size in 1..4096&&it.all{n->n>=0}}?.toSet()?:emptySet()
             val mobileId=data.readInt()
-            val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","3","connectivity","--short"),131072)
+            val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","3","connectivity","--short"),524288)
             val result=dump?.let{RoutingAuditParser.parse(it,expected,mobileId)}?:RoutingAuditResult.UNAVAILABLE
             if(result==RoutingAuditResult.UNAVAILABLE)android.util.Log.i("NShield","Route audit detail: "+when{dump==null->"framework dump failed";!dump.contains("Current network preferences:")->"preferences section absent";!dump.contains("Current Networks:")->"incomplete dump";!dump.contains("Mobile data preferred UIDs:")->"UID preference section absent";else->"unrecognized route format"})
             reply?.writeNoException();reply?.writeInt(result.ordinal);return true
@@ -44,6 +44,7 @@ class NetworkGrantService : Binder() {
         val p=ProcessBuilder(command).redirectErrorStream(true).start()
         p.outputStream.close()
         val output=ByteArrayOutputStream(minOf(limit,4096))
+        val truncated=java.util.concurrent.atomic.AtomicBoolean(false)
         val reader=Thread{
             runCatching{p.inputStream.use{input->
                 val buffer=ByteArray(4096)
@@ -51,13 +52,14 @@ class NetworkGrantService : Binder() {
                     val n=input.read(buffer);if(n<0)break
                     val keep=minOf(n,limit-output.size())
                     if(keep>0)output.write(buffer,0,keep)
+                    if(keep<n)truncated.set(true)
                 }
             }}
         }.apply{isDaemon=true;start()}
         try{
             if(!p.waitFor(4,TimeUnit.SECONDS)||p.exitValue()!=0)return@runCatching null
             reader.join(500)
-            if(reader.isAlive)null else output.toString("UTF-8")
+            if(reader.isAlive||truncated.get())null else output.toString("UTF-8")
         }finally{p.destroyForcibly();reader.interrupt()}
     }.getOrNull()
     companion object {

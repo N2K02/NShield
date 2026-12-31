@@ -125,6 +125,7 @@ class SystemRouting(private val context:Context) {
             if(active==null || !active.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return@synchronized "Connect to validated Wi-Fi first, with no system VPN active."
+            val defaultBefore=cm.activeNetwork
             val cell=cm.allNetworks.mapNotNull{cm.getNetworkCapabilities(it)}
                 .filter{it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
                 .maxOfOrNull{it.linkDownstreamBandwidthKbps}?:0
@@ -153,7 +154,7 @@ class SystemRouting(private val context:Context) {
             if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return@synchronized "Planner did not produce a safe two-link split."
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
-            if(read()!=before)return@synchronized "System preference changed externally; retry."
+            if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
             val result=apply(selected,excluded,managed)
             if(pending&&journalMatches()){
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
@@ -163,7 +164,7 @@ class SystemRouting(private val context:Context) {
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
+    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
         if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
         if(pending)return@synchronized "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before applying."

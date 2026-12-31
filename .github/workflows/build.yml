@@ -16,10 +16,10 @@ on:
 permissions:
   contents: read
 
-# Builds run one at a time, so two quick pushes never get the same version number.
+# Serialize signed builds and let the running release finish; newer pending commits may replace older pending runs.
 concurrency:
   group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || 'main' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   APP: NShield
@@ -37,18 +37,20 @@ jobs:
       contents: write
       packages: read
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0   # full history + tags, for the version number and release notes
+          persist-credentials: false
 
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.9.4'
       - name: Check repository signing secret and stable dispatch
@@ -70,11 +72,16 @@ jobs:
           path: networkcore
           token: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
           persist-credentials: false
+      - name: Install pinned Android SDK and NDK
+        run: |
+          set -euo pipefail
+          sdkmanager="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --channel=3 "platforms;android-37.2" "build-tools;36.0.0" "ndk;28.2.13676358"
       - name: Build and test Rust engine
         run: |
           rustup toolchain install 1.91.1 --profile minimal
           rustup target add --toolchain 1.91.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-          "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
           bash scripts/build-native.sh
 
       - name: Configure APK build channel
@@ -173,7 +180,7 @@ jobs:
           echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           set -o pipefail
-          gradle --no-daemon testDebugUnitTest assemble$BUILD_VARIANT assembleRelease -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
+          gradle --no-daemon testDebugUnitTest lintDebug assemble$BUILD_VARIANT assembleRelease -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
             # One annotation with the full error text (GitHub caps annotations per step at 10).
             msg=$(grep -E '^e: |error:|What went wrong|Dependency .* requires|compileSdk|Android Gradle plugin' -A3 build.log | head -80 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
             echo "::error title=Build failed::$msg"
@@ -211,10 +218,17 @@ jobs:
           "$BT/zipalign" -c -P 16 4 "${APK_NAME:-$APP-$VERSION}.apk"
           "$BT/apksigner" verify --print-certs "${APK_NAME:-$APP-$VERSION}.apk" | grep -E "Signer.*(DN|SHA-256 digest)"
 
+      - name: Check signed APK contents and metadata
+        run: |
+          set -euo pipefail
+          APK="${APK_NAME:-$APP-$VERSION}.apk"
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/nshield-badging.txt"
+          python3 .github/scripts/verify-apk.py "$APK" "$RUNNER_TEMP/nshield-badging.txt" "$VERSION$VERSION_SUFFIX" "$VERSION_CODE"
       - name: Upload APK (workflow artifact)
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.APP }}-${{ env.VERSION }}
+          name: ${{ env.APK_NAME || format('{0}-{1}', env.APP, env.VERSION) }}
           path: ${{ env.APK_NAME || format('{0}-{1}', env.APP, env.VERSION) }}.apk
           if-no-files-found: error
 
@@ -247,3 +261,21 @@ jobs:
               --title "$EXPERIMENTAL_TITLE" \
               --notes-file release-notes.md --prerelease --latest=false
           fi
+
+      - name: Verify published APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            tag="experimental-pr-$PR_NUMBER-run-$GITHUB_RUN_NUMBER"
+            channel=experimental
+          else
+            tag="v$VERSION"
+            channel=stable
+          fi
+          apk="${APK_NAME:-$APP-$VERSION}.apk"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/nshield-release.json"
+          python3 .github/scripts/verify-apk.py --published "$apk" "$RUNNER_TEMP/nshield-release.json" "$channel" "$VERSION_CODE"
+          printf '### Signed APK published\n[Download %s](https://github.com/%s/releases/download/%s/%s)\n' "$apk" "$GITHUB_REPOSITORY" "$tag" "$apk" >> "$GITHUB_STEP_SUMMARY"

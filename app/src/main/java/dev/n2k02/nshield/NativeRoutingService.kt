@@ -129,16 +129,16 @@ class NativeRoutingService:Service(){
             delay(1000)
             var audit=RoutingAudit.inspect(this,expected,mobileId)
             if(audit.unhealthy){
-                delay(1000)
+                delay(if(getSystemService(PowerManager::class.java).isInteractive)1000 else 3000)
                 audit=RoutingAudit.inspect(this,expected,mobileId)
             }
             ShieldState.frameworkAudit.value=audit
             ShieldState.log("System route audit: "+audit.label)
             check(!audit.unhealthy){"Android routing verification failed; restoring original routing"}
             val sessionHealth=SessionHealth()
-            var nextProbe=SystemClock.elapsedRealtime()+30_000
+            var nextProbe=SystemClock.elapsedRealtime()+60_000
             var failedChecks=0
-            var nextAudit=SystemClock.elapsedRealtime()+if(audit==RoutingAuditResult.UNAVAILABLE)300_000 else 90_000
+            var nextAudit=SystemClock.elapsedRealtime()+if(audit==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
             var auditedMobile=mobileBefore
             var auditedWifi=wifiBefore
             var failedAudits=0
@@ -173,9 +173,9 @@ class NativeRoutingService:Service(){
                         ShieldState.log("System physical internet check: "+if(ok)"passed" else "failed")
                         if(failedChecks>=2)error("Internet check failed; restoring original routing")
                     }
-                    nextProbe=SystemClock.elapsedRealtime()+if(failedChecks>0)3000 else 30_000
+                    nextProbe=SystemClock.elapsedRealtime()+if(failedChecks>0)3000 else 60_000
                 }
-                if(w!=null&&m!=null&&(SystemClock.elapsedRealtime()>=nextAudit||auditedMobile!=m.network||auditedWifi!=w.network)){
+                if(both&&w!=null&&m!=null&&(SystemClock.elapsedRealtime()>=nextAudit||auditedMobile!=m.network||auditedWifi!=w.network)){
                     val id=m.network.toString().toIntOrNull()?:-1
                     val currentAudit=RoutingAudit.inspect(this,expected,id)
                     if(valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network){
@@ -184,7 +184,7 @@ class NativeRoutingService:Service(){
                         ShieldState.log("System route audit: "+currentAudit.label)
                         if(failedAudits>=2)error("Android routing verification failed; restoring original routing")
                         auditedMobile=m.network;auditedWifi=w.network
-                        nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else if(currentAudit==RoutingAuditResult.UNAVAILABLE)300_000 else 90_000
+                        nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else if(currentAudit==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
                     }
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
@@ -195,7 +195,8 @@ class NativeRoutingService:Service(){
                 ShieldState.linkActivity.value=current
                 if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
                 if(SystemClock.elapsedRealtime()>=nextSummary){
-                    ShieldState.log("System traffic summary: wifi="+(wt?.totalBytes?:-1)+" mobile="+(mt?.totalBytes?:-1)+" bytes; "+current.label)
+                    ShieldState.log("System traffic: wifi rx="+(wt?.rxBytes?:-1)+" tx="+(wt?.txBytes?:-1)+" mobile rx="+(mt?.rxBytes?:-1)+" tx="+(mt?.txBytes?:-1)+" bytes; "+current.label)
+                    ShieldState.log("System health: defaultWifi="+defaultWifi()+" wifi="+(w!=null)+" mobile="+(m!=null)+" audit="+ShieldState.frameworkAudit.value.name+" PSS KiB="+android.os.Debug.getPss())
                     nextSummary=SystemClock.elapsedRealtime()+30_000
                 }
                 delay(1000)

@@ -35,8 +35,12 @@ internal object RoutingAuditParser{
         if(actual!=expected)return RoutingAuditResult.NOT_APPLIED
         val routes=section.lineSequence().filter{it.contains("Preference order: 30 ")||it.trimEnd().endsWith("Preference order: 30")}
             .map{it.substringAfter("Satisfier: [","").substringBefore("]")}.toList()
-        if(routes.size!=1)return RoutingAuditResult.UNAVAILABLE
-        return when(val selected=routes.single()){
+        if(routes.isEmpty()||routes.any{it.isBlank()})return RoutingAuditResult.UNAVAILABLE
+        // Some framework builds split one preference into several requests.
+        if(routes.any{it=="null"||it=="no service network"})return RoutingAuditResult.NO_SERVICE
+        if(routes.any{it.toIntOrNull()==null})return RoutingAuditResult.UNAVAILABLE
+        if(routes.distinct().size>1)return RoutingAuditResult.FALLBACK
+        return when(val selected=routes.first()){
             "null","no service network"->RoutingAuditResult.NO_SERVICE
             mobileId.toString()->RoutingAuditResult.CELLULAR
             else->if(selected.toIntOrNull()!=null)RoutingAuditResult.FALLBACK else RoutingAuditResult.UNAVAILABLE
@@ -52,7 +56,7 @@ internal object RoutingAudit {
         val pending=CompletableDeferred<IBinder>()
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,service:IBinder){pending.complete(service)}
-            override fun onServiceDisconnected(name:ComponentName){pending.cancel()}
+            override fun onServiceDisconnected(name:ComponentName){pending.completeExceptionally(IllegalStateException("Audit service disconnected"))}
         }
         return try{
             Shizuku.bindUserService(args,connection)

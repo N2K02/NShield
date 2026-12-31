@@ -217,7 +217,12 @@ class MainActivity : ComponentActivity() {
                             if(active)SettingsGroup{
                                 StatusTile("Internet",health,health.contains("reachable",true))
                                 StatusTile("Traffic",activity.label,activity.bothObserved)
-                                if(audit==RoutingAuditResult.FALLBACK)StatusTile("Routing","Android is using its fallback route",false)
+                                when(audit){
+                                    RoutingAuditResult.CELLULAR->StatusTile("Routing","Android cellular preference verified",true)
+                                    RoutingAuditResult.FALLBACK->StatusTile("Routing","Android reports a fallback route",false)
+                                    RoutingAuditResult.UNAVAILABLE->StatusTile("Routing","Android route verification unavailable",false)
+                                    else->{}
+                                }
                             }
                             Text("Automatically distributes supported apps between Wi-Fi and mobile data. Mobile data charges may apply.",Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
