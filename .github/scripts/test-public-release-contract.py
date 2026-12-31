@@ -69,6 +69,22 @@ class PublicReleaseContract(unittest.TestCase):
         for task in ('testDebugUnitTest', 'lintDebug', 'assembleDebug'):
             self.assertIn(task, validation)
 
+    def test_background_without_notification_permission(self):
+        import xml.etree.ElementTree as ET
+        manifest = ET.parse(ROOT / 'app/src/main/AndroidManifest.xml').getroot()
+        android = '{http://schemas.android.com/apk/res/android}'
+        tools = '{http://schemas.android.com/tools}'
+        permissions = manifest.findall('uses-permission')
+        declarations = [p for p in permissions if p.get(android + 'name') == 'android.permission.POST_NOTIFICATIONS']
+        self.assertTrue(all(p.get(tools + 'node') == 'remove' for p in declarations))
+        self.assertTrue(any(p.get(android + 'name') == 'android.permission.FOREGROUND_SERVICE' for p in permissions))
+        service = next(s for s in manifest.findall('application/service') if s.get(android + 'name') == '.NativeRoutingService')
+        self.assertEqual(service.get(android + 'foregroundServiceType'), 'specialUse')
+        src = ROOT / 'app/src/main/java/dev/n2k02/nshield'
+        self.assertIn('startForeground(', (src / 'NativeRoutingService.kt').read_text())
+        for p in src.rglob('*.kt'):
+            self.assertNotIn('POST_NOTIFICATIONS', p.read_text(), str(p))
+
     def test_signed_release_completes_and_verifies_asset(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('cancel-in-progress: false', build)

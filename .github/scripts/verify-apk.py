@@ -13,6 +13,7 @@ def verify_apk(apk, badging, version, code):
     package = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
     assert package and package.groups() == ("dev.n2k02.nshield", code, version), "APK identity/version mismatch"
     assert "android.permission.BIND_VPN_SERVICE" not in badging, "Unexpected VPN permission"
+    assert "android.permission.POST_NOTIFICATIONS" not in badging, "Unexpected notification permission"
     with zipfile.ZipFile(apk) as archive:
         assert archive.testzip() is None, "Corrupt APK entry"
         for abi in ABIS:
