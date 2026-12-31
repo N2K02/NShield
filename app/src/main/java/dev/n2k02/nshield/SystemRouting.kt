@@ -69,7 +69,7 @@ object PrivilegeAudit {
         if(!authorized()||Process.myUid() !in 10000..19999||
             runCatching{Shizuku.checkRemotePermission(WRITE)}.getOrDefault(-1)!=PackageManager.PERMISSION_GRANTED)return false
         val args=Shizuku.UserServiceArgs(ComponentName(c,NetworkGrantService::class.java))
-            .processNameSuffix("network_grant").version(1).daemon(false)
+            .processNameSuffix("network_grant").version(2).daemon(false)
         val pending=CompletableDeferred<IBinder>()
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,service:IBinder){pending.complete(service)}
@@ -194,5 +194,6 @@ class SystemRouting(private val context:Context) {
         }catch(_:Exception){"Restore failed; saved journal retained."}
     }
     fun journalMatches():Boolean=runCatching{pending&&prefs.getString("applied",null)?.let{UidPreference.canRestore(read(),it)}==true}.getOrDefault(false)
+    internal fun expectedPolicy():Set<Int> = if(pending)UidPreference.parse(prefs.getString("applied",null))?:emptySet() else emptySet()
     private fun clear():Boolean=prefs.edit().clear().commit()
 }

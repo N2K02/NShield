@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
         val forwardActive by ShieldState.forwardActive.collectAsState()
         val nativeActive by ShieldState.nativeActive.collectAsState()
         val routePlan by ShieldState.routePlan.collectAsState()
+        val frameworkAudit by ShieldState.frameworkAudit.collectAsState()
         val linkActivity by ShieldState.linkActivity.collectAsState()
         val nativeWifi by ShieldState.nativeWifi.collectAsState()
         val nativeMobile by ShieldState.nativeMobile.collectAsState()
@@ -301,6 +302,7 @@ class MainActivity : ComponentActivity() {
                         if(nativeActive){
                             SettingsGroup{
                                 StatusTile("Routing status",if(routePlan?.settingsVerified==true)"Preferences saved and read back" else "Waiting for configuration",routePlan?.settingsVerified==true)
+                                StatusTile("Android route",frameworkAudit.label,frameworkAudit==RoutingAuditResult.CELLULAR)
                                 StatusTile("Dual-link traffic",linkActivity.label,linkActivity.bothObserved)
                                 routePlan?.let{plan->
                                     ValueTile("Mobile-preferred apps",plan.mobile.toString())

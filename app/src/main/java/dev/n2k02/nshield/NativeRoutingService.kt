@@ -41,6 +41,7 @@ class NativeRoutingService:Service(){
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+            ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
             ShieldState.routePlan.value=null;ShieldState.linkActivity.value=LinkActivity("Waiting for traffic",false)
             Shizuku.addBinderDeadListener(death)
             request(NetworkCapabilities.TRANSPORT_WIFI)
@@ -116,6 +117,20 @@ class NativeRoutingService:Service(){
             }
             ShieldState.log(result)
             check(ownJournal&&routing.journalMatches()){result}
+            // AOSP dumpsys exposes the framework's aggregate per-UID preference.
+            // This is diagnostic only: never assume an OEM dump format is supported.
+            val mobileId=mobileBefore.toString().toIntOrNull()?:-1
+            val expected=routing.expectedPolicy()
+            ShieldState.status.value="Checking Android routing"
+            delay(1000)
+            var audit=RoutingAudit.inspect(this,expected,mobileId)
+            if(audit.unhealthy){
+                delay(1000)
+                audit=RoutingAudit.inspect(this,expected,mobileId)
+            }
+            ShieldState.frameworkAudit.value=audit
+            ShieldState.log("System route audit: "+audit.label)
+            check(!audit.unhealthy){"Android routing verification failed; restoring original routing"}
             var lastGood=SystemClock.elapsedRealtime()
             var nextProbe=0L
             var failedChecks=0
