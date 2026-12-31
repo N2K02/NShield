@@ -48,3 +48,6 @@ System mode is the default Home choice (local VPN remains explicitly selectable)
 
 ## Stop and recovery
 Home Stop & restore remains available for a saved routing journal even without a running service. Quit and Stop share a teardown path, stop all NShield-owned services, wait for cleanup, then restore the saved UID policy only if it still matches NShield's applied preference. Equivalent UID orderings are accepted, unrelated external edits are preserved. The VPN worker releases its duplicated TUN descriptor before reporting stopped. DNS disconnect runs off the UI thread. A failed cleanup leaves a visible retry/restore state; no success is claimed if cleanup times out.
+
+## Settings and permission state
+A typed readiness model distinguishes unavailable Shizuku, unauthorized shell, missing app permission and ready status. The page refreshes on resume and Shizuku callbacks; advanced shell grants are informational, not prerequisites. Built-in DNS endpoints are visible and custom HTTPS wire-format POST resolvers can be added, edited and removed while stopped. The existing selected resolver ID is preserved. The resolver affects only optional DNS filtering; no changes are made to system or accelerator DNS. Other settings use grouped cards, explicit mode controls and clear stop/restore states.

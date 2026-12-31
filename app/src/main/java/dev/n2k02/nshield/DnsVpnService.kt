@@ -34,7 +34,7 @@ class DnsVpnService : VpnService() {
             val mode=if(prefs.getString("mode","DNS")=="APP_BLOCK") ProtectionMode.APP_BLOCK else ProtectionMode.DNS
             val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
             val selected=Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),excluded,packageName)
-            val resolver=Resolver.parse(prefs.getString("resolver",null))
+            val resolver=DnsCatalog.selected(prefs)
             val manager=getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("shield","Network protection",NotificationManager.IMPORTANCE_LOW))
             val stop=PendingIntent.getService(this,1,Intent(this,DnsVpnService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -72,7 +72,7 @@ class DnsVpnService : VpnService() {
         }catch(e:Exception){ShieldState.log("Start failed: "+e.javaClass.simpleName);stopSelf()}
         return START_NOT_STICKY
     }
-    private fun runTunnel(fd:ParcelFileDescriptor,mode:ProtectionMode,rules:String,resolver:Resolver){
+    private fun runTunnel(fd:ParcelFileDescriptor,mode:ProtectionMode,rules:String,resolver:DnsEndpoint){
         try{
             val descriptor=fd.fileDescriptor
             val poll=StructPollfd().apply{this.fd=descriptor;events=OsConstants.POLLIN.toShort()}
@@ -134,7 +134,7 @@ class DnsVpnService : VpnService() {
         }catch(e:Exception){if(running.get())ShieldState.log("Network worker stopped: "+e.javaClass.simpleName)}
         finally{if(running.get())stopSelf()}
     }
-    private fun resolve(question:ByteArray,network:Network,resolver:Resolver,alternate:Boolean=false):ByteArray?{
+    private fun resolve(question:ByteArray,network:Network,resolver:DnsEndpoint,alternate:Boolean=false):ByteArray?{
         val connection=try{network.openConnection(URL(resolver.endpoint)) as HttpsURLConnection}catch(_:Exception){return null}
         request=connection
         return try{

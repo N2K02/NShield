@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
     private fun startNative(manual:Boolean=false){
         if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
         if(!SystemRouting(this).permitted||!PrivilegeAudit.authorized()){
-            ShieldState.notice.value="Authorize Shizuku and grant Write secure settings first";return
+            ShieldState.notice.value=PrivilegeAudit.snapshot(this).detail;return
         }
         ShieldState.status.value="Starting native routing"
         try{startForegroundService(Intent(this,NativeRoutingService::class.java).setAction(if(manual)"manual" else "automatic"))}
@@ -119,15 +119,16 @@ class MainActivity : ComponentActivity() {
         var page by rememberSaveable { mutableStateOf("Home") }
         val systemRouting=remember { SystemRouting(this@MainActivity) }
         var systemPending by remember { mutableStateOf(systemRouting.pending) }
-        var privilege by remember { mutableStateOf(PrivilegeAudit.summary()) }
-        var grant by remember { mutableStateOf(PrivilegeAudit.canWrite(this@MainActivity)) }
+        var privileges by remember { mutableStateOf<PrivilegeState?>(null) }
+        var permissionRefresh by remember { mutableIntStateOf(0) }
         var systemMessage by remember { mutableStateOf("") }
         var systemBusy by remember { mutableStateOf(false) }
         val systemScope=rememberCoroutineScope()
+        fun refreshPrivileges(){permissionRefresh++}
         DisposableEffect(Unit){
-            val received=rikka.shizuku.Shizuku.OnBinderReceivedListener { privilege=PrivilegeAudit.summary() }
-            val died=rikka.shizuku.Shizuku.OnBinderDeadListener { privilege=PrivilegeAudit.summary() }
-            val permission=rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _,_->privilege=PrivilegeAudit.summary() }
+            val received=rikka.shizuku.Shizuku.OnBinderReceivedListener { refreshPrivileges() }
+            val died=rikka.shizuku.Shizuku.OnBinderDeadListener { refreshPrivileges() }
+            val permission=rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode,_->if(requestCode==710)refreshPrivileges() }
             rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(received)
             rikka.shizuku.Shizuku.addBinderDeadListener(died)
             rikka.shizuku.Shizuku.addRequestPermissionResultListener(permission)
@@ -137,6 +138,16 @@ class MainActivity : ComponentActivity() {
                 rikka.shizuku.Shizuku.removeRequestPermissionResultListener(permission)
             }
         }
+        LaunchedEffect(permissionRefresh,page){
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+                privileges=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
+                if(page=="Privileges")while(true){
+                    delay(3000)
+                    privileges=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
+                }
+            }
+        }
+        val ready=privileges?.ready==true
         val status by ShieldState.status.collectAsState()
         val blocked by ShieldState.blocked.collectAsState()
         val allowed by ShieldState.allowed.collectAsState()
@@ -161,7 +172,8 @@ class MainActivity : ComponentActivity() {
         val mobileQueries by ShieldState.mobileQueries.collectAsState()
         val prefs = remember { getSharedPreferences("shield", MODE_PRIVATE) }
         var mode by remember { mutableStateOf(if(prefs.getString("mode","DNS")=="APP_BLOCK") ProtectionMode.APP_BLOCK else ProtectionMode.DNS) }
-        var resolver by remember { mutableStateOf(Resolver.parse(prefs.getString("resolver",null))) }
+        var resolvers by remember { mutableStateOf(DnsCatalog.read(prefs)) }
+        var resolver by remember { mutableStateOf(DnsCatalog.selected(prefs)) }
         var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
         var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
         var nativeMode by remember { mutableStateOf(prefs.getBoolean("nativeMode",true)) }
@@ -253,7 +265,7 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                     Icon(Icons.Rounded.Speed,null,modifier=Modifier.size(36.dp))
                                     Spacer(Modifier.weight(1f))
-                                    StatusPill(if(privilege.firstOrNull()=="Shizuku shell UID 2000")"Shizuku connected" else "Shizuku optional",privilege.firstOrNull()=="Shizuku shell UID 2000")
+                                    StatusPill(if(ready)"System ready" else if(privileges?.connection==ShellConnection.AUTHORIZED)"Shizuku connected" else "Shizuku optional",ready)
                                 }
                                 Text(if(nativeActive||systemPending)"System accelerator" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                 Text(if(active)status else if(systemPending)"Restore previous system routing" else "Wi-Fi + mobile data",style=MaterialTheme.typography.bodyLarge)
@@ -266,10 +278,10 @@ class MainActivity : ComponentActivity() {
                                     FilterChip(selected=nativeMode,onClick={nativeMode=true;prefs.edit().putBoolean("nativeMode",true).apply()},enabled=!active&&!systemPending,label={Text("System • no VPN")})
                                     FilterChip(selected=!nativeMode,onClick={nativeMode=false;prefs.edit().putBoolean("nativeMode",false).apply()},enabled=!active&&!systemPending,label={Text("Local VPN")})
                                 }
-                                Button(onClick={if(needsStop)requestStop() else if(nativeMode){if(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000")startNative() else page="Privileges"}else requestShield(true)},enabled=!systemBusy&&(needsStop||NativeCore.available),
+                                Button(onClick={if(needsStop)requestStop() else if(nativeMode){if(ready)startNative() else page="Privileges"}else requestShield(true)},enabled=!systemBusy&&(needsStop||NativeCore.available),
                                     modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                     Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                    Spacer(Modifier.width(8.dp));Text(if(systemBusy&&needsStop)"Stopping…" else if(needsStop)"Stop & restore" else if(nativeMode&&(!grant||privilege.firstOrNull()!="Shizuku shell UID 2000"))"Set up Shizuku" else "Start accelerator")
+                                    Spacer(Modifier.width(8.dp));Text(if(systemBusy&&needsStop)"Stopping…" else if(needsStop)"Stop & restore" else if(nativeMode&&(!ready))"Check setup" else "Start accelerator")
                                 }
                                 if(systemPending&&!nativeActive)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
                                 Text(if(showNative)"No VPN • per-app routing • no NShield data cap" else "Local VPN • per-connection routing • no NShield data cap",style=MaterialTheme.typography.bodySmall)
@@ -309,75 +321,98 @@ class MainActivity : ComponentActivity() {
                         HorizontalDivider(Modifier.padding(top=6.dp))
                         SectionHeading("System")
                         SettingsGroup{
-                            SettingsTile(Icons.Rounded.VpnKey,"Shizuku & privileges",privilege.firstOrNull()?:"Unavailable",{page="Privileges"})
+                            SettingsTile(Icons.Rounded.VpnKey,"Shizuku & privileges",privileges?.title?:"Checking permissions",{page="Privileges"})
                             SettingsTile(Icons.Rounded.Info,"About & updates","App version and experimental releases",{page="Updates"})
                         }
                     }
                     "Protection" -> {
-                        Text("Optional protection runs separately from acceleration. Android allows one VPN at a time.")
-                        ProtectionMode.entries.forEach { item ->
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                RadioButton(selected=mode==item,enabled=!active,onClick={mode=item;prefs.edit().putString("mode",item.name).apply()})
-                                Text(if(item==ProtectionMode.DNS)"DNS filtering" else "Block selected apps")
+                        InfoCard(Icons.Rounded.Security,"Optional protection","Separate from internet acceleration. Only one local VPN can run at a time.")
+                        SectionHeading("Protection type")
+                        SettingsGroup{
+                            ChoiceTile(Icons.Rounded.Dns,"DNS filtering","Block matching domains using encrypted DNS.",mode==ProtectionMode.DNS,!needsStop&&!systemBusy){mode=ProtectionMode.DNS;prefs.edit().putString("mode",mode.name).apply()}
+                            ChoiceTile(Icons.Rounded.Block,"App firewall","Disconnect only selected apps.",mode==ProtectionMode.APP_BLOCK,!needsStop&&!systemBusy){mode=ProtectionMode.APP_BLOCK;prefs.edit().putString("mode",mode.name).apply()}
+                        }
+                        SettingsGroup{
+                            if(mode==ProtectionMode.APP_BLOCK)SettingsTile(Icons.Rounded.Apps,"Choose blocked apps","${(selected-excluded).size} eligible selected",{appSearch="";page="Blocked apps"})
+                            else{
+                                SettingsTile(Icons.Rounded.Dns,"DNS resolver",resolver.title,{page="Resolver"})
+                                SettingsTile(Icons.Rounded.FilterList,"DNS rules","Manage blocked domains",{page="DNS rules"})
                             }
                         }
-                        Button(onClick={if(needsStop)requestStop() else requestShield(false)},enabled=!systemBusy&&(needsStop||NativeCore.available),modifier=Modifier.fillMaxWidth()){
-                            Text(if(needsStop)"Stop active mode" else "Start optional protection")
+                        Button(onClick={if(needsStop)requestStop()else requestShield(false)},enabled=!systemBusy&&(needsStop||(NativeCore.available&&(mode!=ProtectionMode.APP_BLOCK||(selected-excluded).isNotEmpty()))),modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){Text(if(needsStop)"Stop active mode" else "Start protection")}
+                        SectionHeading("Session statistics")
+                        SettingsGroup{
+                            ValueTile("Allowed DNS requests",allowed.toString())
+                            ValueTile("Blocked DNS requests",blocked.toString())
+                            ValueTile("Failed DNS requests",failed.toString())
+                            ValueTile("Cache hits",cached.toString())
+                            ValueTile("Denied packets",dropped.toString())
                         }
-                        Text("DNS allowed: $allowed • blocked: $blocked • failed: $failed")
-                        Text("Cache hits: $cached • denied packets: $dropped")
                     }
                     "Resolver" -> {
-                        Text("DNS questions not blocked locally are sent to the selected provider over HTTPS. Stop protection to change.")
-                        Resolver.entries.forEach { item ->
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                RadioButton(selected=resolver==item,enabled=!active,onClick={resolver=item;prefs.edit().putString("resolver",item.name).apply()})
-                                Text(item.title)
-                            }
-                        }
+                        DnsPanel(resolvers,resolver,!needsStop&&!systemBusy,
+                            onSelect={item->resolver=item;DnsCatalog.write(prefs,resolvers,item.id)},
+                            onSave={item->
+                                resolvers=resolvers.filter{it.id!=item.id}+item
+                                if(resolver.id==item.id)resolver=item
+                                DnsCatalog.write(prefs,resolvers,resolver.id)
+                            },
+                            onDelete={item->
+                                resolvers=resolvers.filter{it.id!=item.id}
+                                if(resolver.id==item.id)resolver=DnsCatalog.defaults.first()
+                                DnsCatalog.write(prefs,resolvers,resolver.id)
+                            })
                     }
                     "Networks" -> {
-                        Text("Wi-Fi + cellular")
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Switch(checked=cellular,enabled=!active,onCheckedChange={cellular=it;prefs.edit().putBoolean("dnsCellularFailover",it).apply()})
-                            Spacer(Modifier.width(8.dp));Text("Experimental DNS failover")
+                        InfoCard(Icons.Rounded.Wifi,"Wi-Fi + mobile","Both accelerator modes request validated networks. No NShield speed or data quota is applied.")
+                        SectionHeading("Current session")
+                        SettingsGroup{
+                            StatusTile("Wi-Fi",if(wifiReady)"Available" else "Not acquired",wifiReady)
+                            StatusTile("Mobile data",if(mobileReady)"Available" else "Not acquired",mobileReady)
                         }
-                        Text("Keeps cellular available while Wi-Fi is validated and retries failed encrypted DNS requests. Uses mobile data; stops on Data Saver, battery saver, severe thermal status or roaming. Daily attempt allowance: 64 attempts (64 KiB reserved each), not a measured carrier data cap.")
-                        Text("The accelerator independently requests both networks without this DNS-only setting. Wi-Fi: "+if(wifiReady)"available" else "not acquired")
-                        Text("Mobile: "+if(mobileReady)"available" else "not acquired")
-                        Text("DNS failover requests: Wi-Fi "+wifiQueries+" / mobile "+mobileQueries)
+                        SectionHeading("Optional DNS filtering")
+                        SettingsGroup{
+                            ListItem(headlineContent={Text("Cellular DNS fallback")},supportingContent={Text("Retry failed encrypted DNS requests over mobile data.")},leadingContent={Icon(Icons.Rounded.Dns,null)},trailingContent={Switch(checked=cellular,enabled=!needsStop&&!systemBusy,onCheckedChange={cellular=it;prefs.edit().putBoolean("dnsCellularFailover",it).apply()})})
+                            ValueTile("Wi-Fi DNS requests",wifiQueries.toString())
+                            ValueTile("Mobile DNS requests",mobileQueries.toString())
+                        }
+                        Text("DNS-only fallback has a separate attempt allowance and respects battery saver, Data Saver and roaming. This does not limit either accelerator mode.",style=MaterialTheme.typography.bodySmall)
                     }
                     "Privileges" -> {
-                        Text("Shizuku authorization and actual shell permissions; grants do not imply system/root identity.")
-                        privilege.forEach { Text(it) }
-                        Button(onClick={runCatching{PrivilegeAudit.request()};privilege=PrivilegeAudit.summary()}){Text("Authorize Shizuku")}
-                        Button(onClick={privilege=PrivilegeAudit.summary();grant=PrivilegeAudit.canWrite(this@MainActivity)}){Text("Refresh")}
-                        Text("Write secure settings: "+if(grant)"granted to NShield" else "not granted")
-                        Text("Only grant if you want the no-VPN routing experiment. This development permission persists until revoked.")
-                        Button(enabled=!grant&&!systemBusy,onClick={systemScope.launch{
-                            systemBusy=true
-                            try{grant=PrivilegeAudit.grant(this@MainActivity);systemMessage=if(grant)"Permission verified" else "Grant unavailable"}
-                            finally{systemBusy=false}
-                        }}){Text("Grant Write secure settings")}
-                        Text(systemMessage)
+                        PrivilegesPanel(privileges,systemBusy,{refreshPrivileges()},{
+                            runCatching{PrivilegeAudit.request()}.onFailure{ShieldState.notice.value="Shizuku authorization unavailable"}
+                            refreshPrivileges()
+                        },{
+                            systemScope.launch{
+                                systemBusy=true
+                                try{
+                                    val granted=PrivilegeAudit.grant(this@MainActivity)
+                                    ShieldState.notice.value=if(granted)"Write secure settings granted" else "Permission grant unavailable"
+                                    refreshPrivileges()
+                                }finally{systemBusy=false}
+                            }
+                        },{page="Home"})
                     }
                     "System routing" -> {
-                        Text("Maximum throughput • Wi-Fi + 4G/5G")
-                        Text("No NShield bandwidth limit or mobile-data quota. No DNS filtering or firewall in this mode.")
-                        Text("Automatic distribution uses all eligible launcher apps except exclusions. Selected apps prefer cellular; the remaining apps keep normal Wi-Fi routing. Not per-flow bonding. Android 13+ experiment; OEM support must be verified.")
-                        Text("Uses paid mobile data. Stop restores original preferences. After force-stop, crash or reboot, use Restore if a journal remains. Existing OS preferences are preserved.")
-                        Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
-                        Text(if(nativeActive)"Session active • Stop restores original routing" else if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
-                        Button(enabled=(needsStop||(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000"))&&!systemBusy,onClick={if(needsStop)requestStop()else startNative()}){Text(if(needsStop)"Stop & restore" else "Start automatic dual-network distribution")}
-                        Text("Manual selection (optional)")
-                        Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={startNative(true)}){Text("Start manual app distribution")}
-                        Button(enabled=systemPending&&!systemBusy,onClick={requestStop()}){Text("Restore original routing")}
-                        Text(systemMessage)
+                        InfoCard(Icons.Rounded.Speed,"System accelerator","Use Android routing without a VPN. Distributes apps across Wi-Fi and mobile data; does not bond individual connections.")
+                        SettingsGroup{
+                            StatusTile("Permission setup",privileges?.title?:"Checking",ready)
+                            if(!ready)SettingsTile(Icons.Rounded.VpnKey,"Review permissions","See the next required setup step",{page="Privileges"})
+                            StatusTile("Session",if(nativeActive)status else if(systemPending)"Previous preferences need restoring" else "Stopped",nativeActive)
+                        }
+                        Button(enabled=!systemBusy&&(needsStop||ready),onClick={if(needsStop)requestStop()else startNative()},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){Text(if(needsStop)"Stop & restore" else "Start automatic distribution")}
+                        SectionHeading("Manual distribution")
+                        SettingsGroup{
+                            SettingsTile(Icons.Rounded.Apps,"Mobile-preferred apps","${(mobileApps-excluded).size} eligible selected",{appSearch="";page="Mobile apps"})
+                            SettingsTile(Icons.Rounded.Block,"Excluded apps","${excluded.size} saved",{appSearch="";page="Excluded apps"})
+                        }
+                        OutlinedButton(enabled=!needsStop&&!systemBusy&&ready&&(mobileApps-excluded).isNotEmpty(),onClick={startNative(true)},modifier=Modifier.fillMaxWidth()){Text("Start manual distribution")}
+                        Text("Uses paid mobile data. Stop restores original preferences. After force-stop or reboot, use Stop & restore if a saved policy remains.",style=MaterialTheme.typography.bodySmall)
                     }
                     "DNS rules" -> {
-                        Text("One domain per line. Matching subdomains are blocked. Stop filtering before changing rules.")
-                        OutlinedTextField(rules,{if(it.length<=262144)rules=it},modifier=Modifier.fillMaxWidth(),enabled=!active,label={Text("Blocked domains")})
-                        Button(enabled=!active,onClick={rules=Rules.normalize(rules);prefs.edit().putString("rules",rules).apply();ShieldState.log("DNS rules saved")}){Text("Save")}
+                        InfoCard(Icons.Rounded.FilterList,"Blocked domains","One domain per line. Matching subdomains are blocked during optional DNS filtering.")
+                        OutlinedTextField(rules,{if(it.length<=262144)rules=it},modifier=Modifier.fillMaxWidth(),enabled=!needsStop&&!systemBusy,label={Text("Blocked domains")})
+                        Button(enabled=!needsStop&&!systemBusy,onClick={rules=Rules.normalize(rules);prefs.edit().putString("rules",rules).apply();ShieldState.notice.value="DNS rules saved"},modifier=Modifier.fillMaxWidth()){Text("Save rules")}
                     }
                 }
             }

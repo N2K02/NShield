@@ -44,13 +44,24 @@ object PrivilegeAudit {
         "android.permission.CONNECTIVITY_INTERNAL","android.permission.MANAGE_NETWORK_POLICY",
         "android.permission.NETWORK_STACK","android.permission.DUMP")
     fun authorized():Boolean=runCatching{Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED}.getOrDefault(false)
-    fun summary():List<String> {
-        if(!runCatching{Shizuku.pingBinder()}.getOrDefault(false))return listOf("Shizuku unavailable")
-        if(!authorized())return listOf("Shell UID 2000 authorization required")
-        return listOf("Shizuku shell UID 2000") + names.map { p ->
+    internal fun snapshot(c:Context):PrivilegeState {
+        val connection=runCatching{
+            when{
+                !Shizuku.pingBinder()->ShellConnection.OFFLINE
+                Shizuku.getUid()!=2000->ShellConnection.UNSUPPORTED
+                Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED->ShellConnection.UNAUTHORIZED
+                else->ShellConnection.AUTHORIZED
+            }
+        }.getOrDefault(ShellConnection.OFFLINE)
+        val grants=if(connection==ShellConnection.AUTHORIZED) names.map{p->
             val result=runCatching{Shizuku.checkRemotePermission(p)}.getOrNull()
-            p.substringAfterLast('.')+": "+when(result){PackageManager.PERMISSION_GRANTED->"granted";PackageManager.PERMISSION_DENIED->"denied";else->"unknown"}
-        }
+            ShellGrant(p.substringAfterLast('.'),when(result){
+                PackageManager.PERMISSION_GRANTED->true
+                PackageManager.PERMISSION_DENIED->false
+                else->null
+            })
+        }else emptyList()
+        return PrivilegeState(connection,canWrite(c),Build.VERSION.SDK_INT>=33&&Process.myUid() in 10000..19999,grants)
     }
     fun request(){if(Shizuku.pingBinder()&&Shizuku.getUid()==2000&&!authorized())Shizuku.requestPermission(710)}
     fun canWrite(c:Context)=c.checkSelfPermission(WRITE)==PackageManager.PERMISSION_GRANTED
@@ -103,7 +114,7 @@ class SystemRouting(private val context:Context) {
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
     @Synchronized fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String {
-        if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."
+        if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
         if(pending)return "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before starting."
         if(!NativeCore.available)return "Native planner unavailable."
@@ -138,7 +149,7 @@ class SystemRouting(private val context:Context) {
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
     @Synchronized fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String {
-        if(!permitted||!PrivilegeAudit.authorized())return "Authorize Shizuku and grant Write secure settings first."
+        if(!permitted||!PrivilegeAudit.authorized())return PrivilegeAudit.snapshot(context).detail
         if(pending)return "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return "Stop NShield VPN before applying."
         val filtered=selected-excluded-context.packageName
