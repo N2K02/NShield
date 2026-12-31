@@ -157,9 +157,13 @@ class DnsVpnService : VpnService() {
     }
     override fun onRevoke(){stopSelf();super.onRevoke()}
     override fun onDestroy(){
-        running.set(false);secondary?.close();secondary=null;request?.disconnect()
+        running.set(false);secondary?.close();secondary=null
+        ShieldState.status.value="Stopping protection"
+        val connection=request;request=null
         try{tun?.close()}catch(_:Exception){}
         tun=null;worker?.interrupt();worker=null
+        // HttpsURLConnection.disconnect can wait on a blocked read. Never do it on the UI thread.
+        if(connection!=null)Thread({runCatching{connection.disconnect()}},"NShield-dns-stop").start()
         NativeCore.cacheReset(sequence.incrementAndGet())
         ShieldState.status.value="Stopped";ShieldState.log("VPN stopped")
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()

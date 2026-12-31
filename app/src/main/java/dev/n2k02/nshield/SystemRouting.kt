@@ -35,7 +35,7 @@ object UidPreference {
         if(add.any{it !in 10000..19999}||add.any{it in excluded})return null
         return encode(before+add)
     }
-    fun canRestore(current:String?,applied:String):Boolean=current==applied
+    fun canRestore(current:String?,applied:String):Boolean = current==applied || (current!=null&&parse(current)?.let{it==parse(applied)}==true)
 }
 
 object PrivilegeAudit {
@@ -166,13 +166,13 @@ class SystemRouting(private val context:Context) {
             val original=if(prefs.getBoolean("absent",false))null else prefs.getString("before","")
             val applied=prefs.getString("applied",null)?:return "Invalid rollback journal."
             val current=read()
-            if(current==original){clear();return "Original system preference already restored."}
+            if(current==original){return if(clear())"Original system preference already restored." else "Original routing restored; rollback journal could not be cleared."}
             if(!UidPreference.canRestore(current,applied))return "System policy changed externally. Refusing to overwrite it."
             if(Settings.Secure.putString(resolver,UidPreference.KEY,original)&&read()==original){
-                clear();"Original system preference restored."
+                if(clear())"Original system preference restored." else "Original routing restored; rollback journal could not be cleared."
             }else "Restore failed; saved journal retained."
         }catch(_:Exception){"Restore failed; saved journal retained."}
     }
-    fun journalMatches():Boolean=runCatching{pending&&read()==prefs.getString("applied",null)}.getOrDefault(false)
-    private fun clear(){prefs.edit().clear().commit()}
+    fun journalMatches():Boolean=runCatching{pending&&prefs.getString("applied",null)?.let{UidPreference.canRestore(read(),it)}==true}.getOrDefault(false)
+    private fun clear():Boolean=prefs.edit().clear().commit()
 }

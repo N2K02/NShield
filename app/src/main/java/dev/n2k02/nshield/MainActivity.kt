@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         if (it.resultCode == RESULT_OK) startShield()
     }
     private fun startShield() {
+        if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending||ShieldState.nativeActive.value||ShieldState.forwardActive.value)return
         val prefs=getSharedPreferences("shield",MODE_PRIVATE)
         if(!forwardRequested && prefs.getString("mode","DNS")=="APP_BLOCK" && Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName).isEmpty()){
             ShieldState.log("Select apps in Settings before starting app blocking");return
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.log("Start failed: "+e.javaClass.simpleName)}
     }
     private fun requestShield(forward:Boolean=false) {
+        if(ShieldState.status.value!="Stopped"||ShieldState.nativeActive.value||ShieldState.forwardActive.value)return
         forwardRequested=forward
         if(forward && android.os.Build.VERSION.SDK_INT<29){ShieldState.log("Forwarding requires Android 10+");return}
         if(SystemRouting(this).pending){ShieldState.log("Restore system routing before starting VPN");return}
@@ -62,11 +64,38 @@ class MainActivity : ComponentActivity() {
         val intent = VpnService.prepare(this)
         if (intent == null) startShield() else consent.launch(intent)
     }
-    private fun stopShield() {
-        if(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing"){
-            startService(Intent(this,NativeRoutingService::class.java).setAction("stop"));return
+    private suspend fun stopShieldAndRestore():Boolean {
+        ShieldState.log("Stop requested")
+        val routing=SystemRouting(this)
+        // Stop requests go to every NShield-owned service, not the selected UI mode.
+        // Native service onDestroy cancels its session and restores its own journal.
+        val nativeStopped=stopService(Intent(this,NativeRoutingService::class.java))
+        val dnsStopped=stopService(Intent(this,DnsVpnService::class.java))
+        val forwardStopped=stopService(Intent(this,ForwardVpnService::class.java))
+        if(!nativeStopped&&!dnsStopped&&!forwardStopped&&!ShieldState.nativeActive.value&&!ShieldState.forwardActive.value){
+            // Recover a stale startup status if Android has no corresponding service.
+            ShieldState.status.value="Stopped"
         }
-        stopService(Intent(this,DnsVpnService::class.java));stopService(Intent(this,ForwardVpnService::class.java))
+        val settled=kotlinx.coroutines.withTimeoutOrNull(12_000){
+            while(!StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.forwardActive.value,ShieldState.status.value))delay(100)
+            true
+        }?:false
+        if(!settled){
+            ShieldState.notice.value="Stop still in progress. Retry Stop if necessary."
+            ShieldState.log("Stop pending: service cleanup not confirmed")
+            return false
+        }
+        if(routing.pending){
+            val result=withContext(Dispatchers.IO){routing.restore()}
+            ShieldState.log(result)
+            if(routing.pending){ShieldState.notice.value=result;return false}
+        }
+        val complete=StopPolicy.completed(ShieldState.status.value,ShieldState.nativeActive.value,ShieldState.forwardActive.value,routing.pending)
+        if(complete){
+            ShieldState.notice.value="NShield stopped. Original routing restored."
+            ShieldState.log("Stop complete: no active NShield service or saved policy")
+        }
+        return complete
     }
     private fun startNative(manual:Boolean=false){
         if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
@@ -142,7 +171,21 @@ class MainActivity : ComponentActivity() {
         var networkSummary by remember { mutableStateOf("Checking networks") }
         var rules by remember { mutableStateOf(prefs.getString("rules", Rules.DEFAULT) ?: Rules.DEFAULT) }
         var rate by remember { mutableStateOf("Measuring…") }
-        val active = status != "Stopped"
+        val active = status != "Stopped"||nativeActive||forwardActive
+        val needsStop=StopPolicy.needsStop(status,nativeActive,forwardActive,systemPending)
+        fun requestStop(quit:Boolean=false){
+            if(systemBusy)return
+            systemScope.launch{
+                systemBusy=true
+                try{
+                    val stopped=stopShieldAndRestore()
+                    systemPending=systemRouting.pending
+                    if(quit&&stopped){LiveUpdater.controller.cancel();finishAndRemoveTask()}
+                    else if(!stopped&&systemPending&&!ShieldState.nativeActive.value)page="System routing"
+                }catch(e:Exception){ShieldState.notice.value="Stop failed: "+e.javaClass.simpleName}
+                finally{systemBusy=false}
+            }
+        }
         var wifiSpeed by remember { mutableDoubleStateOf(0.0) }
         var mobileSpeed by remember { mutableDoubleStateOf(0.0) }
         LaunchedEffect(page,forwardActive) {
@@ -182,7 +225,7 @@ class MainActivity : ComponentActivity() {
             bottomBar = { NavigationBar {
                 NavigationBarItem(page=="Home",{page="Home"},{Icon(Icons.Rounded.Home,null)},label={Text("Home")})
                 NavigationBarItem(page!="Home",{page="Settings"},{Icon(Icons.Rounded.Settings,null)},label={Text("Settings")})
-                NavigationBarItem(false,{ if(!systemBusy)systemScope.launch { systemBusy=true;try{stopShield();if(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing"){kotlinx.coroutines.withTimeoutOrNull(10000){while(ShieldState.nativeActive.value||ShieldState.status.value=="Starting native routing")delay(100)}};if(!ShieldState.nativeActive.value&&systemRouting.pending){systemMessage=withContext(Dispatchers.IO){systemRouting.restore()}};systemPending=systemRouting.pending;if(!systemPending&&!ShieldState.nativeActive.value){LiveUpdater.controller.cancel();finishAndRemoveTask()}else page="System routing"}finally{systemBusy=false} } },{Icon(Icons.Rounded.PowerSettingsNew,null)},label={Text("Quit")})
+                NavigationBarItem(false,{requestStop(true)},{Icon(Icons.Rounded.PowerSettingsNew,null)},label={Text("Quit")},enabled=!systemBusy)
             } }
         ) { pad ->
             if(page=="Updates") {
@@ -223,10 +266,10 @@ class MainActivity : ComponentActivity() {
                                     FilterChip(selected=nativeMode,onClick={nativeMode=true;prefs.edit().putBoolean("nativeMode",true).apply()},enabled=!active&&!systemPending,label={Text("System • no VPN")})
                                     FilterChip(selected=!nativeMode,onClick={nativeMode=false;prefs.edit().putBoolean("nativeMode",false).apply()},enabled=!active&&!systemPending,label={Text("Local VPN")})
                                 }
-                                Button(onClick={if(active)stopShield() else if(nativeMode){if(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000")startNative() else page="Privileges"}else requestShield(true)},enabled=(active||!systemPending)&&!systemBusy&&NativeCore.available,
+                                Button(onClick={if(needsStop)requestStop() else if(nativeMode){if(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000")startNative() else page="Privileges"}else requestShield(true)},enabled=!systemBusy&&(needsStop||NativeCore.available),
                                     modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
-                                    Icon(if(active)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                    Spacer(Modifier.width(8.dp));Text(if(active)"Stop" else if(nativeMode&&(!grant||privilege.firstOrNull()!="Shizuku shell UID 2000"))"Set up Shizuku" else "Start accelerator")
+                                    Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
+                                    Spacer(Modifier.width(8.dp));Text(if(systemBusy&&needsStop)"Stopping…" else if(needsStop)"Stop & restore" else if(nativeMode&&(!grant||privilege.firstOrNull()!="Shizuku shell UID 2000"))"Set up Shizuku" else "Start accelerator")
                                 }
                                 if(systemPending&&!nativeActive)TextButton(onClick={page="System routing"}){Text("Manage / restore system routing")}
                                 Text(if(showNative)"No VPN • per-app routing • no NShield data cap" else "Local VPN • per-connection routing • no NShield data cap",style=MaterialTheme.typography.bodySmall)
@@ -278,8 +321,8 @@ class MainActivity : ComponentActivity() {
                                 Text(if(item==ProtectionMode.DNS)"DNS filtering" else "Block selected apps")
                             }
                         }
-                        Button(onClick={if(active)stopShield() else requestShield(false)},enabled=NativeCore.available&&!systemPending&&!systemBusy,modifier=Modifier.fillMaxWidth()){
-                            Text(if(active)"Stop active mode" else "Start optional protection")
+                        Button(onClick={if(needsStop)requestStop() else requestShield(false)},enabled=!systemBusy&&(needsStop||NativeCore.available),modifier=Modifier.fillMaxWidth()){
+                            Text(if(needsStop)"Stop active mode" else "Start optional protection")
                         }
                         Text("DNS allowed: $allowed • blocked: $blocked • failed: $failed")
                         Text("Cache hits: $cached • denied packets: $dropped")
@@ -325,14 +368,10 @@ class MainActivity : ComponentActivity() {
                         Text("Uses paid mobile data. Stop restores original preferences. After force-stop, crash or reboot, use Restore if a journal remains. Existing OS preferences are preserved.")
                         Text("Mobile-preferred apps: "+(mobileApps-excluded).size)
                         Text(if(nativeActive)"Session active • Stop restores original routing" else if(systemPending)"Rollback saved: use Restore to remove NShield changes" else "No NShield system policy saved")
-                        Button(enabled=(nativeActive||(!active&&!systemPending&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000"))&&!systemBusy,onClick={if(nativeActive)stopShield()else startNative()}){Text(if(nativeActive)"Stop system accelerator" else "Start automatic dual-network distribution")}
+                        Button(enabled=(needsStop||(grant&&privilege.firstOrNull()=="Shizuku shell UID 2000"))&&!systemBusy,onClick={if(needsStop)requestStop()else startNative()}){Text(if(needsStop)"Stop & restore" else "Start automatic dual-network distribution")}
                         Text("Manual selection (optional)")
                         Button(enabled=!active&&!systemPending&&!systemBusy&&grant&&privilege.firstOrNull()=="Shizuku shell UID 2000",onClick={startNative(true)}){Text("Start manual app distribution")}
-                        Button(enabled=systemPending&&!nativeActive&&!systemBusy,onClick={systemScope.launch{
-                            systemBusy=true
-                            try{systemMessage=withContext(Dispatchers.IO){systemRouting.restore()};systemPending=systemRouting.pending}
-                            finally{systemBusy=false}
-                        }}){Text("Restore original routing")}
+                        Button(enabled=systemPending&&!systemBusy,onClick={requestStop()}){Text("Restore original routing")}
                         Text(systemMessage)
                     }
                     "DNS rules" -> {

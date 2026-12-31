@@ -117,12 +117,28 @@ class ForwardVpnService:VpnService(){
     override fun onRevoke(){stopSelf();super.onRevoke()}
     override fun onDestroy(){
         running=false;handler.removeCallbacksAndMessages(null)
-        ShieldState.forwardActive.value=false;ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
+        ShieldState.status.value="Stopping accelerator"
+        ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
+        ShieldState.log("VPN accelerator stop requested")
         if(session!=0L)runCatching{NativeCore.forwardStop(session)}
         try{fd?.close()}catch(_:Exception){};fd=null
         listOfNotNull(wifiCallback,mobileCallback).forEach{runCatching{cm.unregisterNetworkCallback(it)}}
         wifiCallback=null;mobileCallback=null;wifi=null;mobile=null
-        worker=null;ShieldState.status.value="Stopped";ShieldState.links.value="Secondary network off"
-        ShieldState.log("Accelerator stopped");stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
+        val previousWorker=worker;worker=null
+        stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
+        // Rust owns a duplicate TUN descriptor. Wait off the main thread until
+        // cancellation has actually released it before allowing a new session.
+        if(previousWorker!=null&&previousWorker.isAlive){
+            Thread({
+                try{previousWorker.join(10_000)}catch(_:InterruptedException){}
+                if(previousWorker.isAlive){ShieldState.log("Rust shutdown delayed");ShieldState.notice.value="VPN engine still stopping";try{previousWorker.join()}catch(_:InterruptedException){}}
+                handler.post{finishStop()}
+            },"NShield-stop").start()
+        }else finishStop()
+    }
+    private fun finishStop(){
+        ShieldState.forwardActive.value=false
+        ShieldState.status.value="Stopped";ShieldState.links.value="Secondary network off"
+        ShieldState.log("Accelerator stopped")
     }
 }

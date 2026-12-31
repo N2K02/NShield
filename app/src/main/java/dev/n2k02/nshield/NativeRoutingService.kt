@@ -26,7 +26,7 @@ class NativeRoutingService:Service(){
     private val death=Shizuku.OnBinderDeadListener{handler.post{if(alive){ShieldState.notice.value="Shizuku disconnected; restoring routing";job?.cancel()}}}
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
-        if(intent?.action=="stop"){if(job!=null)job?.cancel()else stopSelf();return START_NOT_STICKY}
+        if(intent?.action=="stop"){requestStop();return START_NOT_STICKY}
         if(intent?.action !in setOf("automatic","manual")){stopSelf();return START_NOT_STICKY}
         if(job!=null)return START_NOT_STICKY
         try{
@@ -45,7 +45,7 @@ class NativeRoutingService:Service(){
             request(NetworkCapabilities.TRANSPORT_WIFI)
             request(NetworkCapabilities.TRANSPORT_CELLULAR)
             val manual=intent?.action=="manual"
-            job=scope.launch{session(manual)}
+            job=scope.launch(start=CoroutineStart.UNDISPATCHED){session(manual)}
         }catch(e:Exception){
             ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName);stopSelf()
         }
@@ -140,8 +140,17 @@ class NativeRoutingService:Service(){
         ShieldState.status.value="Stopped"
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
+    private fun requestStop(){
+        ShieldState.log("System accelerator stop requested")
+        if(job==null){cleanup();stopSelf();return}
+        ShieldState.status.value="Stopping system routing"
+        job?.cancel()
+    }
     override fun onDestroy(){
-        if(job==null)cleanup()else job?.cancel()
+        if(alive)requestStop()
+        else if(job==null)cleanup()
+        // The session's non-cancellable finally releases leases and restores the
+        // journal. Do not publish Stopped before that work completes.
         super.onDestroy()
     }
 }
