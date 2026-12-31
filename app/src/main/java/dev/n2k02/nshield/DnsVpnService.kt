@@ -23,6 +23,7 @@ class DnsVpnService : VpnService() {
     @Volatile private var worker: Thread? = null
     private val cm get() = getSystemService(ConnectivityManager::class.java)
     private var session = 0L
+    @Volatile private var secondary:SecondaryNetwork?=null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != "start") { stopSelf(); return START_NOT_STICKY }
@@ -31,7 +32,8 @@ class DnsVpnService : VpnService() {
             check(NativeCore.available)
             val prefs=getSharedPreferences("shield", MODE_PRIVATE)
             val mode=if(prefs.getString("mode","DNS")=="APP_BLOCK") ProtectionMode.APP_BLOCK else ProtectionMode.DNS
-            val selected=AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)
+            val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
+            val selected=Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),excluded,packageName)
             val resolver=Resolver.parse(prefs.getString("resolver",null))
             val manager=getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("shield","Network protection",NotificationManager.IMPORTANCE_LOW))
@@ -42,7 +44,13 @@ class DnsVpnService : VpnService() {
                 .addAddress("10.111.0.2",32).addAddress("fd11:1100::2",128)
             if(mode==ProtectionMode.DNS){
                 builder.addRoute("10.111.0.53",32).addDnsServer("10.111.0.53")
-                    .addRoute("fd11:1100::53",128).addDnsServer("fd11:1100::53").addDisallowedApplication(packageName)
+                    .addRoute("fd11:1100::53",128).addDnsServer("fd11:1100::53")
+                // Missing packages remain saved for reinstall, but only installed
+                // names may be passed to the Android builder. Never enable allowBypass.
+                for(app in Exclusions.excluded(excluded,packageName)) {
+                    try { builder.addDisallowedApplication(app) }
+                    catch(e:android.content.pm.PackageManager.NameNotFoundException) { if(app==packageName)throw e }
+                }
             }else{
                 check(selected.isNotEmpty()){"Select at least one app"}
                 // Never establish with an empty allowed list: it would capture every app.
@@ -52,10 +60,11 @@ class DnsVpnService : VpnService() {
             }
             val fd=builder.establish()?:error("VPN consent required")
             tun=fd
+            if(mode==ProtectionMode.DNS) secondary=SecondaryNetwork(this,prefs.getBoolean("dnsCellularFailover",false))
             session=sequence.incrementAndGet()
             NativeCore.cacheReset(session)
             ShieldState.allowed.value=0;ShieldState.blocked.value=0;ShieldState.failed.value=0
-            ShieldState.cached.value=0;ShieldState.dropped.value=0
+            ShieldState.cached.value=0;ShieldState.dropped.value=0;ShieldState.wifiQueries.value=0;ShieldState.mobileQueries.value=0
             val rules=prefs.getString("rules",Rules.DEFAULT)?:Rules.DEFAULT
             ShieldState.status.value=if(mode==ProtectionMode.DNS) "DNS filtering active" else "Blocking "+selected.size+" selected apps"
             ShieldState.log(description+" established")
@@ -71,6 +80,10 @@ class DnsVpnService : VpnService() {
             var previous:Network?=null
             var cacheSession=session
             while(running.get()){
+                if(mode==ProtectionMode.DNS) {
+                    secondary?.refresh(cm.activeNetwork)
+                    ShieldState.links.value=secondary?.describe()?:"Secondary network off"
+                }
                 if(Os.poll(arrayOf(poll),500)==0)continue
                 if(poll.revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL)!=0)break
                 if(poll.revents.toInt() and OsConstants.POLLIN==0)continue
@@ -89,11 +102,27 @@ class DnsVpnService : VpnService() {
                     ShieldState.blocked.update{it+1};NativeCore.error(question,3)
                 }else{
                     val cached=if(validated) NativeCore.cacheGet(cacheSession,question,SystemClock.elapsedRealtime()) else null
-                    val upstream=cached?:if(validated&&network!=null) resolve(question,network,resolver) else null
+                    var usedSecondary=false
+                    val upstream=cached?:if(validated&&network!=null) {
+                        val primary=resolve(question,network,resolver)
+                        if(primary!=null) {
+                            val transport=cm.getNetworkCapabilities(network)
+                            if(transport?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true)ShieldState.wifiQueries.update{it+1}
+                            if(transport?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true)ShieldState.mobileQueries.update{it+1}
+                            primary
+                        } else {
+                            val alternate=if(running.get()&&cm.activeNetwork==network)secondary?.reserveFailover(network)else null
+                            if(alternate!=null) {
+                                val response=resolve(question,alternate,resolver,true)
+                                if(response!=null){usedSecondary=true;ShieldState.mobileQueries.update{it+1}}
+                                response
+                            }else null
+                        }
+                    } else null
                     if(!running.get())break
                     if(upstream!=null&&cm.activeNetwork==network&&NativeCore.reply(packet,upstream)!=null){
                         if(cached!=null)ShieldState.cached.update{it+1}
-                        else NativeCore.cachePut(cacheSession,question,upstream,SystemClock.elapsedRealtime())
+                        else if(!usedSecondary) NativeCore.cachePut(cacheSession,question,upstream,SystemClock.elapsedRealtime())
                         ShieldState.allowed.update{it+1};upstream
                     }else{ShieldState.failed.update{it+1};NativeCore.error(question,2)}
                 }
@@ -105,11 +134,11 @@ class DnsVpnService : VpnService() {
         }catch(e:Exception){if(running.get())ShieldState.log("Network worker stopped: "+e.javaClass.simpleName)}
         finally{if(running.get())stopSelf()}
     }
-    private fun resolve(question:ByteArray,network:Network,resolver:Resolver):ByteArray?{
+    private fun resolve(question:ByteArray,network:Network,resolver:Resolver,alternate:Boolean=false):ByteArray?{
         val connection=try{network.openConnection(URL(resolver.endpoint)) as HttpsURLConnection}catch(_:Exception){return null}
         request=connection
         return try{
-            if(!running.get())return null
+            if(!running.get()||(alternate&&secondary?.usable(network)!=true))return null
             connection.instanceFollowRedirects=false
             connection.connectTimeout=3000;connection.readTimeout=3000
             connection.requestMethod="POST";connection.doOutput=true
@@ -123,12 +152,12 @@ class DnsVpnService : VpnService() {
                 while(true){val n=input.read(b);if(n==-1)break;if(out.size()+n>4096||!running.get())return null;out.write(b,0,n)}
                 out.toByteArray()
             }
-            if(cm.activeNetwork!=network)null else body
+            if(alternate){if(secondary?.usable(network)==true)body else null}else if(cm.activeNetwork!=network)null else body
         }catch(_:Exception){null}finally{connection.disconnect();request=null}
     }
     override fun onRevoke(){stopSelf();super.onRevoke()}
     override fun onDestroy(){
-        running.set(false);request?.disconnect()
+        running.set(false);secondary?.close();secondary=null;request?.disconnect()
         try{tun?.close()}catch(_:Exception){}
         tun=null;worker?.interrupt();worker=null
         NativeCore.cacheReset(sequence.incrementAndGet())

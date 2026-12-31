@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun startShield() {
         val prefs=getSharedPreferences("shield",MODE_PRIVATE)
-        if(prefs.getString("mode","DNS")=="APP_BLOCK" && AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName).isEmpty()){
+        if(prefs.getString("mode","DNS")=="APP_BLOCK" && Exclusions.blocked(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName).isEmpty()){
             ShieldState.log("Select apps in Settings before starting app blocking");return
         }
         ShieldState.status.value="Starting"
@@ -67,10 +67,16 @@ class MainActivity : ComponentActivity() {
         val cached by ShieldState.cached.collectAsState()
         val dropped by ShieldState.dropped.collectAsState()
         val logs by ShieldState.logs.collectAsState()
+        val links by ShieldState.links.collectAsState()
+        val wifiQueries by ShieldState.wifiQueries.collectAsState()
+        val mobileQueries by ShieldState.mobileQueries.collectAsState()
         val prefs = remember { getSharedPreferences("shield", MODE_PRIVATE) }
         var mode by remember { mutableStateOf(if(prefs.getString("mode","DNS")=="APP_BLOCK") ProtectionMode.APP_BLOCK else ProtectionMode.DNS) }
         var resolver by remember { mutableStateOf(Resolver.parse(prefs.getString("resolver",null))) }
         var selected by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("blockedApps",emptySet())?:emptySet(),packageName)) }
+        var excluded by remember { mutableStateOf(AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)) }
+        var cellular by remember { mutableStateOf(prefs.getBoolean("dnsCellularFailover",false)) }
+        var appSearch by remember { mutableStateOf("") }
         var networkSummary by remember { mutableStateOf("Checking networks") }
         var rules by remember { mutableStateOf(prefs.getString("rules", Rules.DEFAULT) ?: Rules.DEFAULT) }
         var rate by remember { mutableStateOf("Measuring…") }
@@ -122,6 +128,9 @@ class MainActivity : ComponentActivity() {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
                             Text("Device traffic estimate",style=MaterialTheme.typography.titleMedium);Text(rate)
                             Text(networkSummary)
+                            Text(links)
+                            Text("DNS requests: Wi-Fi "+wifiQueries+" / Mobile "+mobileQueries)
+                            Text("Excluded apps: "+excluded.size)
                             Text("Allowed: "+allowed+"   DNS blocked: "+blocked+"   Failed: "+failed)
                             Text("Cache hits: "+cached+"   Packets denied: "+dropped)
                         } }
@@ -130,7 +139,9 @@ class MainActivity : ComponentActivity() {
                     "Settings" -> {
                         TextButton(onClick={page="Protection"}){Text("Protection mode")}
                         TextButton(onClick={page="DNS rules"}){Text("DNS rules")}
-                        TextButton(onClick={page="Blocked apps"}){Text("Blocked apps")}
+                        TextButton(onClick={appSearch="";page="Excluded apps"}){Text("Excluded apps")}
+                        TextButton(onClick={appSearch="";page="Blocked apps"}){Text("Blocked apps")}
+                        TextButton(onClick={page="Networks"}){Text("Wi-Fi & mobile data")}
                         TextButton(onClick={page="Resolver"}){Text("Encrypted DNS resolver")}
                         HorizontalDivider()
                         TextButton(onClick={page="Logs"}){Text("Logs")}
@@ -154,20 +165,34 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    "Blocked apps" -> {
-                        Text("Choose apps to disconnect completely in app-block mode. Stop protection before editing. Only launcher-visible apps are listed.")
+                    "Networks" -> {
+                        Text("Wi-Fi + cellular")
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            Switch(checked=cellular,enabled=!active,onCheckedChange={cellular=it;prefs.edit().putBoolean("dnsCellularFailover",it).apply()})
+                            Spacer(Modifier.width(8.dp));Text("Experimental DNS failover")
+                        }
+                        Text("Keeps cellular available while Wi-Fi is validated and retries failed encrypted DNS requests. Uses mobile data; stops on Data Saver, battery saver, severe thermal status or roaming. Daily attempt allowance: 64 attempts (64 KiB reserved each), not a measured carrier data cap.")
+                        Text("Full application traffic acceleration is not yet available. No secondary radio is requested unless this switch is enabled.")
+                    }
+                    "Excluded apps", "Blocked apps" -> {
+                        val excluding=page=="Excluded apps"
+                        Text(if(excluding)"Excluded apps bypass NShield completely, including DNS filtering and app blocking. YouTube Music is excluded by default; you can change this. Stop protection before editing." else "Select apps to disconnect completely in app-block mode. Exclusions take precedence. Stop protection before editing.")
+                        OutlinedTextField(appSearch,{appSearch=it},modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Search apps or package")})
                         val apps=remember {
                             packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
                                 .filter{it.activityInfo.packageName!=packageName}.distinctBy{it.activityInfo.packageName}
                                 .map{it.activityInfo.packageName to it.loadLabel(packageManager).toString()}.sortedBy{it.second.lowercase()}
                         }
-                        apps.forEach { (pkg,label) ->
+                        val saved=if(excluding)excluded else selected
+                        val shown=(apps + saved.filter { p->apps.none{it.first==p} }.map{it to it}).filter{it.first.contains(appSearch,true)||it.second.contains(appSearch,true)}
+                        shown.forEach { (pkg,label) ->
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                Checkbox(checked=pkg in selected,enabled=!active,onCheckedChange={checked->
-                                    val next=AppSelection.sanitize(if(checked)selected+pkg else selected-pkg,packageName)
-                                    selected=next;prefs.edit().putStringSet("blockedApps",next).apply()
+                                Checkbox(checked=pkg in saved,enabled=!active&&(excluding||pkg !in excluded),onCheckedChange={checked->
+                                    val next=AppSelection.sanitize(if(checked)saved+pkg else saved-pkg,packageName)
+                                    if(excluding){excluded=next;prefs.edit().putStringSet("excludedApps",next).apply()}
+                                    else{selected=next;prefs.edit().putStringSet("blockedApps",next).apply()}
                                 })
-                                Column { Text(label);Text(pkg,style=MaterialTheme.typography.bodySmall) }
+                                Column { Text(label);Text(pkg+(if(!excluding&&pkg in excluded)" • excluded" else ""),style=MaterialTheme.typography.bodySmall) }
                             }
                         }
                     }
