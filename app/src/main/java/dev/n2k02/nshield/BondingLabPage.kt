@@ -49,7 +49,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
     }
     if(explainInternet){
         AlertDialog(onDismissRequest={explainInternet=false},title={Text("Enable internet bonding?")},
-            text={Text("Eligible IPv4 TCP and UDP traffic will go through your trusted relay. IPv6 and private destinations are blocked in this experimental mode. The relay can observe destination addresses and unencrypted traffic. Home Start will select bonding automatically. Both links must reach the relay.")},
+            text={Text("Eligible IPv4 and IPv6 TCP/UDP traffic will go through your trusted relay when Multipath QUIC is available. The authenticated TLS fallback is IPv4 only. Private destinations are blocked. The relay can observe destination addresses and unencrypted traffic. Home Start will select bonding automatically. Both links must reach the relay.")},
             confirmButton={TextButton(onClick={explainInternet=false;saved?.let{begin(it,true)}}){Text("Enable and start")}},
             dismissButton={TextButton(onClick={explainInternet=false}){Text("Cancel")}})
     }
@@ -113,7 +113,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                 FilledTonalButton(enabled=canEdit,onClick={saved?.let{begin(it,false)}},modifier=Modifier.fillMaxWidth()){Text("Test relay only")}
                 if(approved)TextButton(enabled=canEdit,onClick={if(BondingPreferences.approveInternet(context,false))approved=false}){Text("Use system accelerator on Home")}
             }
-            Text("Internet mode is experimental IPv4 TCP/UDP forwarding. A reachable relay is required. With no approved relay, Home Start uses the system accelerator.",style=MaterialTheme.typography.bodySmall)
+            Text("Internet mode supports experimental IPv4/IPv6 TCP/UDP with Multipath QUIC; legacy TLS is IPv4 only. A reachable relay is required. With no approved relay, Home Start uses the system accelerator.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

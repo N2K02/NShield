@@ -5,10 +5,11 @@ use smoltcp::{iface::{Config,Interface,SocketSet,SocketHandle},phy::{Device,Devi
     socket::tcp, time::Instant as SmolInstant, wire::{HardwareAddress,IpAddress,IpCidr}};
 use socket2::{Domain,Protocol,Socket,Type};
 use std::{collections::{HashMap,VecDeque},hash::{BuildHasher,Hasher},io::{self,Read,Write},
-    net::{Ipv4Addr,SocketAddr,SocketAddrV4,TcpStream,UdpSocket,Shutdown},os::unix::net::{UnixDatagram,UnixStream},
+    net::{IpAddr,Ipv4Addr,Ipv6Addr,SocketAddr,TcpStream,UdpSocket,Shutdown},os::unix::net::{UnixDatagram,UnixStream},
     sync::{Arc,atomic::{AtomicI32,Ordering}},
     time::{Duration,Instant}};
 const CLIENT:[u8;4]=[10,77,0,2];
+const CLIENT6:Ipv6Addr=Ipv6Addr::new(0xfd77,0,0,0,0,0,0,2);
 const MAX_TCP:usize=64;
 const MAX_UDP:usize=128;
 const BUFFER:usize=32768;
@@ -35,34 +36,110 @@ fn transport_checksum(src:[u8;4],dst:[u8;4],proto:u8,data:&[u8])->u16{
     b.extend_from_slice(&src);b.extend_from_slice(&dst);b.extend_from_slice(&[0,proto]);
     b.extend_from_slice(&(data.len()as u16).to_be_bytes());b.extend_from_slice(data);checksum(&b)
 }
+pub(crate) fn public_ip(ip:IpAddr)->bool{
+    match ip{
+        IpAddr::V4(v)=>public(v.octets()),
+        IpAddr::V6(v)=>{
+            // Only global unicast, not mapped, NAT64, ULA, link-local,
+            // documentation, transition or special-purpose space.
+            let s=v.segments();
+            s[0]&0xe000==0x2000&&!(s[0]==0x2001&&(s[1]<0x200||s[1]==0xdb8))
+                &&s[0]!=0x2002&&s[0]!=0x3fff
+        }
+    }
+}
+pub(crate) fn local_destination(ip:IpAddr)->bool{
+    // Do not permit a paired client to use this relay to access its own
+    // globally addressed local services. Fail closed if enumeration fails.
+    let mut list: *mut libc::ifaddrs=std::ptr::null_mut();
+    if unsafe{libc::getifaddrs(&mut list)}!=0{return true}
+    let mut cursor=list;let mut found=false;
+    while !cursor.is_null(){
+        let addr=unsafe{(*cursor).ifa_addr};
+        if !addr.is_null(){
+            let family=unsafe{(*addr).sa_family} as i32;
+            let value=match family{
+                libc::AF_INET=>Some(IpAddr::V4(Ipv4Addr::from(unsafe{(*(addr as *const libc::sockaddr_in)).sin_addr.s_addr}.to_ne_bytes()))),
+                libc::AF_INET6=>Some(IpAddr::V6(Ipv6Addr::from(unsafe{(*(addr as *const libc::sockaddr_in6)).sin6_addr.s6_addr}))),
+                _=>None,
+            };
+            if value==Some(ip){found=true;break}
+        }
+        cursor=unsafe{(*cursor).ifa_next};
+    }
+    unsafe{libc::freeifaddrs(list)};found
+}
+fn transport_sum(src:IpAddr,dst:IpAddr,proto:u8,data:&[u8])->u16{
+    match (src,dst){
+        (IpAddr::V4(s),IpAddr::V4(d))=>transport_checksum(s.octets(),d.octets(),proto,data),
+        (IpAddr::V6(s),IpAddr::V6(d))=>{
+            let mut b=Vec::with_capacity(data.len()+40);
+            b.extend_from_slice(&s.octets());b.extend_from_slice(&d.octets());
+            b.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            b.extend_from_slice(&[0,0,0,proto]);b.extend_from_slice(data);checksum(&b)
+        }
+        _=>1
+    }
+}
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Hash)]
-struct Flow{dst:[u8;4],source:u16,port:u16}
-impl Flow{fn addr(self)->SocketAddr{SocketAddrV4::new(Ipv4Addr::from(self.dst),self.port).into()}}
-fn parse(p:&[u8])->Option<(u8,Flow)>{
-    if p.len()<28||p.len()>MTU||p[0]!=0x45||p[12..16]!=CLIENT||checksum(&p[..20])!=0
-        ||usize::from(u16::from_be_bytes([p[2],p[3]]))!=p.len()
-        ||u16::from_be_bytes([p[6],p[7]])&0x3fff!=0{return None}
-    let dst=p[16..20].try_into().ok()?;
-    if !public(dst){return None}
-    let flow=Flow{dst,source:u16::from_be_bytes([p[20],p[21]]),port:u16::from_be_bytes([p[22],p[23]])};
-    if flow.source==0||flow.port==0{return None}
-    match p[9]{
-        6 if p.len()>=40&&usize::from(p[32]>>4)*4>=20&&20+usize::from(p[32]>>4)*4<=p.len()
-            &&transport_checksum(CLIENT,dst,6,&p[20..])==0=>Some((6,flow)),
-        17 if usize::from(u16::from_be_bytes([p[24],p[25]]))==p.len()-20
-            &&(p[26..28]==[0,0]||transport_checksum(CLIENT,dst,17,&p[20..])==0)=>Some((17,flow)),
-        _=>None
+struct Flow{dst:IpAddr,source:u16,port:u16}
+impl Flow{
+    fn addr(self)->SocketAddr{SocketAddr::new(self.dst,self.port)}
+    fn client(self)->IpAddr{if self.dst.is_ipv4(){Ipv4Addr::from(CLIENT).into()}else{CLIENT6.into()}}
+}
+fn header(p:&[u8])->Option<(u8,usize,IpAddr,IpAddr)>{
+    if p.len()>MTU{return None}
+    match p.first()?>>4{
+        4 if p.len()>=20&&p[0]==0x45&&checksum(&p[..20])==0
+            &&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len()
+            &&u16::from_be_bytes([p[6],p[7]])&0x3fff==0=>{
+                let s:[u8;4]=p[12..16].try_into().ok()?;let d:[u8;4]=p[16..20].try_into().ok()?;
+                Some((p[9],20,Ipv4Addr::from(s).into(),Ipv4Addr::from(d).into()))
+            }
+        6 if p.len()>=40&&40+usize::from(u16::from_be_bytes([p[4],p[5]]))==p.len()=>{
+                // Direct TCP/UDP only. Extension headers and fragmentation
+                // are rejected instead of accidentally bypassing policy.
+                let s:[u8;16]=p[8..24].try_into().ok()?;let d:[u8;16]=p[24..40].try_into().ok()?;
+                Some((p[6],40,Ipv6Addr::from(s).into(),Ipv6Addr::from(d).into()))
+            }
+        _=>None,
+    }
+}
+fn parse(p:&[u8])->Option<(u8,Flow,usize)>{
+    let (proto,offset,src,dst)=header(p)?;
+    if !public_ip(dst){return None}
+    let data=p.get(offset..)?;
+    if data.len()<8{return None}
+    let flow=Flow{dst,source:u16::from_be_bytes([data[0],data[1]]),port:u16::from_be_bytes([data[2],data[3]])};
+    if src!=flow.client()||flow.source==0||flow.port==0{return None}
+    match proto{
+        6 if data.len()>=20&&usize::from(data[12]>>4)*4>=20&&usize::from(data[12]>>4)*4<=data.len()
+            &&transport_sum(src,dst,6,data)==0=>Some((6,flow,offset)),
+        17 if usize::from(u16::from_be_bytes([data[4],data[5]]))==data.len()
+            &&((src.is_ipv4()&&data[6..8]==[0,0])||(data[6..8]!=[0,0]&&transport_sum(src,dst,17,data)==0))=>Some((17,flow,offset)),
+        _=>None,
     }
 }
 fn udp_reply(f:Flow,data:&[u8])->Option<Vec<u8>>{
-    if data.len()>MTU-28{return None}
-    let mut p=vec![0;28];p[0]=0x45;p[8]=64;p[9]=17;
-    p[12..16].copy_from_slice(&f.dst);p[16..20].copy_from_slice(&CLIENT);
-    p[20..22].copy_from_slice(&f.port.to_be_bytes());p[22..24].copy_from_slice(&f.source.to_be_bytes());
-    p.extend_from_slice(data);let n=p.len()as u16;p[2..4].copy_from_slice(&n.to_be_bytes());
-    p[24..26].copy_from_slice(&(n-20).to_be_bytes());
-    let c=transport_checksum(f.dst,CLIENT,17,&p[20..]);p[26..28].copy_from_slice(&(if c==0{65535}else{c}).to_be_bytes());
-    let c=checksum(&p[..20]);p[10..12].copy_from_slice(&c.to_be_bytes());Some(p)
+    let offset=if f.dst.is_ipv4(){20}else{40};
+    if data.len()>MTU-offset-8{return None}
+    let mut p=vec![0;offset+8];let length=(data.len()+8)as u16;
+    match f.dst{
+        IpAddr::V4(v)=>{
+            p[0]=0x45;p[8]=64;p[9]=17;p[12..16].copy_from_slice(&v.octets());p[16..20].copy_from_slice(&CLIENT);
+            p[2..4].copy_from_slice(&(length+20).to_be_bytes());
+            let c=checksum(&p[..20]);p[10..12].copy_from_slice(&c.to_be_bytes());
+        }
+        IpAddr::V6(v)=>{
+            p[0]=0x60;p[6]=17;p[7]=64;p[4..6].copy_from_slice(&length.to_be_bytes());
+            p[8..24].copy_from_slice(&v.octets());p[24..40].copy_from_slice(&CLIENT6.octets());
+        }
+    }
+    p[offset..offset+2].copy_from_slice(&f.port.to_be_bytes());
+    p[offset+2..offset+4].copy_from_slice(&f.source.to_be_bytes());
+    p[offset+4..offset+6].copy_from_slice(&length.to_be_bytes());p.extend_from_slice(data);
+    let c=transport_sum(f.dst,f.client(),17,&p[offset..]);
+    p[offset+6..offset+8].copy_from_slice(&(if c==0{65535}else{c}).to_be_bytes());Some(p)
 }
 #[derive(Default)]
 struct Dev{rx:VecDeque<Vec<u8>>,tx:VecDeque<Vec<u8>>}
@@ -85,7 +162,7 @@ impl Device for Dev{
     }
 }
 fn nonblocking_tcp(addr:SocketAddr)->io::Result<(TcpStream,bool)>{
-    let s=Socket::new(Domain::IPV4,Type::STREAM,Some(Protocol::TCP))?;
+    let s=Socket::new(if addr.is_ipv4(){Domain::IPV4}else{Domain::IPV6},Type::STREAM,Some(Protocol::TCP))?;
     s.set_nonblocking(true)?;
     let ready=match s.connect(&addr.into()){
         Ok(())=>true,
@@ -140,7 +217,7 @@ impl TcpFlow{
         let mut config=Config::new(HardwareAddress::Ip);
         config.random_seed=std::collections::hash_map::RandomState::new().build_hasher().finish();
         let mut iface=Interface::new(config,&mut dev,t);
-        let [a,b,c,d]=f.dst;let addr=IpAddress::v4(a,b,c,d);
+        let addr=IpAddress::from(f.dst);
         // A per-flow virtual interface owns the destination address. A
         // default route via the virtual peer permits return packets to CLIENT.
         iface.update_ip_addrs(|addrs|{let _=addrs.push(IpCidr::new(addr,0));});
@@ -205,17 +282,18 @@ impl TcpFlow{
     }
 }
 struct UdpFlow{socket:UdpSocket,last:Instant}
-pub(crate) struct Egress{tcp:HashMap<Flow,TcpFlow>,udp:HashMap<Flow,UdpFlow>,started:Instant,relay_ip:Option<[u8;4]>}
+pub(crate) struct Egress{tcp:HashMap<Flow,TcpFlow>,udp:HashMap<Flow,UdpFlow>,started:Instant,relay_ip:Option<[u8;4]>,dual_stack:bool}
 impl Egress{
-    pub(crate) fn new(relay_ip:Option<[u8;4]>)->Self{Self{tcp:HashMap::new(),udp:HashMap::new(),started:Instant::now(),relay_ip}}
+    pub(crate) fn new(relay_ip:Option<[u8;4]>)->Self{Self{tcp:HashMap::new(),udp:HashMap::new(),started:Instant::now(),relay_ip,dual_stack:false}}
+    pub(crate) fn dual_stack(relay_ip:Option<[u8;4]>)->Self{Self{dual_stack:true,..Self::new(relay_ip)}}
     fn timestamp(&self,now:Instant)->SmolInstant{SmolInstant::from_millis(now.saturating_duration_since(self.started).as_millis().min(i64::MAX as u128)as i64)}
     pub(crate) fn ingest(&mut self,p:&[u8],now:Instant){
-        let Some((proto,f))=parse(p)else{return};
-        if self.relay_ip==Some(f.dst){return}
+        let Some((proto,f,offset))=parse(p)else{return};
+        if (!self.dual_stack&&f.dst.is_ipv6())||self.relay_ip.map(|v|IpAddr::V4(v.into()))==Some(f.dst)||local_destination(f.dst){return}
         let t=self.timestamp(now);
         if proto==6{
             if !self.tcp.contains_key(&f){
-                if self.tcp.len()>=MAX_TCP||p[33]&0x17!=0x02{return}
+                if self.tcp.len()>=MAX_TCP||p[offset+13]&0x17!=0x02{return}
                 if let Ok(flow)=TcpFlow::new(f,now,t){self.tcp.insert(f,flow);}else{return}
             }
             if let Some(flow)=self.tcp.get_mut(&f){
@@ -224,11 +302,11 @@ impl Egress{
         }else{
             if !self.udp.contains_key(&f){
                 if self.udp.len()>=MAX_UDP{return}
-                let Ok(s)=UdpSocket::bind("0.0.0.0:0")else{return};
+                let Ok(s)=UdpSocket::bind(if f.dst.is_ipv4(){"0.0.0.0:0"}else{"[::]:0"})else{return};
                 if s.set_nonblocking(true).is_err()||s.connect(f.addr()).is_err(){return}
                 self.udp.insert(f,UdpFlow{socket:s,last:now});
             }
-            if let Some(flow)=self.udp.get_mut(&f){if flow.socket.send(&p[28..]).is_ok(){flow.last=now}}
+            if let Some(flow)=self.udp.get_mut(&f){if flow.socket.send(&p[offset+8..]).is_ok(){flow.last=now}}
         }
     }
     pub(crate) fn tick(&mut self,now:Instant,out:&UnixDatagram){
@@ -259,11 +337,11 @@ impl TcpBoost{
     /// Return true for every IPv4 TCP packet, even rejected packets. They
     /// must not be accidentally sent through a second transport.
     pub(crate) fn ingest(&mut self,p:&[u8],now:Instant)->bool{
-        if p.get(9)!=Some(&6){return false}
-        let Some((6,f))=parse(p)else{return true};
+        if !matches!(header(p),Some((6,_,_,_))){return false}
+        let Some((6,f,offset))=parse(p)else{return true};
         let t=self.timestamp(now);
         if !self.flows.contains_key(&f){
-            if self.flows.len()>=MAX_TCP-2||p[33]&0x17!=0x02{return true}
+            if self.flows.len()>=MAX_TCP-2||p[offset+13]&0x17!=0x02{return true}
             let Ok((local,remote))=UnixStream::pair()else{return true};
             if local.set_nonblocking(true).is_err()||remote.set_nonblocking(true).is_err(){return true}
             let Ok(remote)=tokio::net::UnixStream::from_std(remote)else{return true};
@@ -292,16 +370,31 @@ mod tests{
         assert!(public([1,1,1,1]));assert!(public([8,8,8,8]));
     }
     #[test]fn udp_reply_has_valid_checksums_and_ports(){
-        let f=Flow{dst:[1,1,1,1],source:43210,port:53};
+        let f=Flow{dst:Ipv4Addr::new(1,1,1,1).into(),source:43210,port:53};
         let p=udp_reply(f,b"test").unwrap();
-        assert_eq!(checksum(&p[..20]),0);assert_eq!(transport_checksum(f.dst,CLIENT,17,&p[20..]),0);
+        assert_eq!(checksum(&p[..20]),0);assert_eq!(transport_sum(f.dst,f.client(),17,&p[20..]),0);
         assert_eq!(&p[28..],b"test");assert!(udp_reply(f,&vec![0;MTU]).is_none());
+    }
+    #[test]fn ipv6_udp_round_trip_and_policy(){
+        let f=Flow{dst:"2606:4700:4700::1111".parse().unwrap(),source:43210,port:53};
+        let mut p=udp_reply(f,b"test").unwrap();
+        assert_eq!(transport_sum(f.dst,f.client(),17,&p[40..]),0);
+        assert_eq!(&p[48..],b"test");
+        let IpAddr::V6(dst)=f.dst else{panic!()};
+        p[8..24].copy_from_slice(&CLIENT6.octets());p[24..40].copy_from_slice(&dst.octets());
+        p[40..42].copy_from_slice(&f.source.to_be_bytes());p[42..44].copy_from_slice(&f.port.to_be_bytes());
+        p[46..48].fill(0);
+        let c=transport_sum(f.client(),f.dst,17,&p[40..]);p[46..48].copy_from_slice(&(if c==0{65535}else{c}).to_be_bytes());
+        assert_eq!(parse(&p),Some((17,f,40)));
+        p[46..48].fill(0);assert!(parse(&p).is_none());
+        for ip in ["::1","::ffff:127.0.0.1","fd00::1","fe80::1","ff02::1","2001:db8::1","2002::1","64:ff9b::1"]{assert!(!public_ip(ip.parse().unwrap()))}
+        assert!(public_ip(f.dst));
     }
     #[test]fn malformed_packets_rejected(){
         assert!(parse(&[0;28]).is_none());
-        let f=Flow{dst:[1,1,1,1],source:43210,port:53};
+        let f=Flow{dst:Ipv4Addr::new(1,1,1,1).into(),source:43210,port:53};
         let mut p=udp_reply(f,b"test").unwrap();assert!(parse(&p).is_none());
-        p[12..16].copy_from_slice(&CLIENT);p[16..20].copy_from_slice(&f.dst);
+        p[12..16].copy_from_slice(&CLIENT);p[16..20].copy_from_slice(&[1,1,1,1]);
         p[26..28].fill(0);p[10..12].fill(0);let c=checksum(&p[..20]);p[10..12].copy_from_slice(&c.to_be_bytes());
         assert!(parse(&p).is_some());p[6]=0x20;assert!(parse(&p).is_none());
     }
@@ -311,7 +404,7 @@ mod tests{
         let host=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut origin,_)=listener.accept().unwrap();
         origin.set_nonblocking(true).unwrap();host.set_nonblocking(true).unwrap();
-        let f=Flow{dst:[1,1,1,1],source:43210,port:443};
+        let f=Flow{dst:Ipv4Addr::new(1,1,1,1).into(),source:43210,port:443};
         let now=Instant::now();let t=SmolInstant::from_millis(0);
         let mut flow=TcpFlow::with_upstream(f,now,t,host,true).unwrap();
         let (send,recv)=UnixDatagram::pair().unwrap();

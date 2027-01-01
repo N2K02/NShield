@@ -6,7 +6,11 @@ const PARITY_HEADER:usize=21;
 const MAX:usize=1280;
 const WINDOW:u64=64;
 const MAGIC:&[u8;4]=b"NFEC";
-fn packet(p:&[u8])->bool{p.len()>=28&&p.len()<=MAX&&p[0]>>4==4&&p[9]==17&&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len()}
+fn packet(p:&[u8])->bool{p.len()<=MAX&&match p.first().map(|v|v>>4){
+    Some(4)=>p.len()>=28&&p[9]==17&&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len(),
+    Some(6)=>p.len()>=48&&p[6]==17&&40+usize::from(u16::from_be_bytes([p[4],p[5]]))==p.len(),
+    _=>false
+}}
 fn header(id:u64,index:u8)->Vec<u8>{
     let mut h=Vec::with_capacity(PARITY_HEADER+MAX);
     h.extend_from_slice(MAGIC);h.extend_from_slice(&id.to_be_bytes());h.push(index);h

@@ -2,21 +2,25 @@
 //! connection. Separate from legacy TLS lanes; no unauthenticated downgrade.
 use crate::{embedded_relay, internet_egress};
 use noq::{Connection,Endpoint,SendStream,RecvStream};
-use std::{fs::File,io::{self,Read,Write},net::{Ipv4Addr,SocketAddr,UdpSocket},os::unix::net::UnixDatagram,
+use std::{fs::File,io::{self,Read,Write},net::{IpAddr,Ipv4Addr,Ipv6Addr,SocketAddr,UdpSocket},os::unix::net::UnixDatagram,
     sync::{Arc,Mutex,atomic::{AtomicBool,AtomicI32,AtomicI64,Ordering}},thread,time::{Duration,Instant}};
 use tokio::{sync::mpsc,time::{sleep,timeout},io::AsyncReadExt};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
-pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/3";
+pub const ALPN:&[u8]=b"nshield-mpquic-dual/4";
 pub const PORT:u16=8443;
 const HELLO:&[u8;4]=b"NQP1";
-const READY:&[u8;4]=b"NQA3";
+const READY:&[u8;4]=b"NQA4";
 const TCP_HELLO:&[u8;4]=b"NQT1";
 const TCP_READY:&[u8;4]=b"NTA1";
 const MTU:usize=1280;
 const QUEUE:usize=64;
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn valid_packet(p:&[u8])->bool{
-    p.len()>=20&&p.len()<=MTU&&p[0]>>4==4&&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len()
+    p.len()<=MTU&&match p.first().map(|b|b>>4){
+        Some(4)=>p.len()>=20&&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len(),
+        Some(6)=>p.len()>=40&&40+usize::from(u16::from_be_bytes([p[4],p[5]]))==p.len(),
+        _=>false
+    }
 }
 fn would_block(e:&io::Error)->bool{matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)}
 async fn cancelled(stop:&AtomicBool){while !stop.load(Ordering::Acquire){sleep(Duration::from_millis(100)).await}}
@@ -68,7 +72,7 @@ async fn recv_datagrams(conn:Connection,tx:mpsc::Sender<Vec<u8>>)->Result<()>{
     }
 }
 async fn relay_packets(mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>,relay_ip:Ipv4Addr)->Result<()>{
-    let mut egress=internet_egress::Egress::new(Some(relay_ip.octets()));
+    let mut egress=internet_egress::Egress::dual_stack(Some(relay_ip.octets()));
     let (out,read)=UnixDatagram::pair()?;
     out.set_nonblocking(true)?;read.set_nonblocking(true)?;
     let mut buf=[0u8;MTU];
@@ -98,15 +102,27 @@ fn expected_client(conn:&Connection,cert:&[u8])->bool{
     conn.peer_identity().and_then(|p|p.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>().ok())
         .and_then(|chain|chain.first().map(|leaf|leaf.as_ref()==cert)).unwrap_or(false)
 }
-fn tcp_destination(header:&[u8;10],relay:Ipv4Addr)->Option<SocketAddr>{
+fn tcp_destination(header:&[u8;23],relay:Ipv4Addr)->Option<SocketAddr>{
     if &header[..4]!=TCP_HELLO{return None}
-    let ip:[u8;4]=header[4..8].try_into().ok()?;
-    let port=u16::from_be_bytes([header[8],header[9]]);
-    if port==0||!internet_egress::public(ip)||ip==relay.octets(){return None}
-    Some((Ipv4Addr::from(ip),port).into())
+    let ip=match header[4]{
+        4 if header[9..21].iter().all(|&b|b==0)=>IpAddr::V4(Ipv4Addr::new(header[5],header[6],header[7],header[8])),
+        6=>{let octets:[u8;16]=header[5..21].try_into().ok()?;IpAddr::V6(Ipv6Addr::from(octets))},
+        _=>return None,
+    };
+    let port=u16::from_be_bytes([header[21],header[22]]);
+    if port==0||!internet_egress::public_ip(ip)||ip==IpAddr::V4(relay)||internet_egress::local_destination(ip){return None}
+    Some(SocketAddr::new(ip,port))
+}
+fn tcp_header(target:SocketAddr)->[u8;23]{
+    let mut header=[0u8;23];header[..4].copy_from_slice(TCP_HELLO);
+    match target.ip(){
+        IpAddr::V4(ip)=>{header[4]=4;header[5..9].copy_from_slice(&ip.octets());}
+        IpAddr::V6(ip)=>{header[4]=6;header[5..21].copy_from_slice(&ip.octets());}
+    }
+    header[21..23].copy_from_slice(&target.port().to_be_bytes());header
 }
 async fn server_tcp(mut send:SendStream,mut recv:RecvStream,relay:Ipv4Addr)->Result<()>{
-    let mut header=[0u8;10];timeout(Duration::from_secs(5),recv.read_exact(&mut header)).await??;
+    let mut header=[0u8;23];timeout(Duration::from_secs(5),recv.read_exact(&mut header)).await??;
     let target=tcp_destination(&header,relay).ok_or_else(||invalid("TCP destination denied"))?;
     let socket=timeout(Duration::from_secs(10),tokio::net::TcpStream::connect(target)).await??;
     socket.set_nodelay(true)?;
@@ -132,11 +148,9 @@ async fn accept_tcp(conn:Connection,relay:Ipv4Addr)->Result<()>{
 /// No origin socket is opened on the Android client; app TLS stays opaque.
 pub(crate) async fn open_tcp(conn:Connection,target:SocketAddr,local:tokio::net::UnixStream,state:&AtomicI32)->Result<()>{
     use tokio::io::AsyncWriteExt;
-    let SocketAddr::V4(target)=target else{return Err(invalid("IPv4 only").into())};
-    if !internet_egress::public(target.ip().octets())||target.port()==0{return Err(invalid("TCP destination denied").into())}
+    if !internet_egress::public_ip(target.ip())||target.port()==0{return Err(invalid("TCP destination denied").into())}
     let (mut send,mut recv)=timeout(Duration::from_secs(5),conn.open_bi()).await??;
-    let mut header=[0u8;10];header[..4].copy_from_slice(TCP_HELLO);
-    header[4..8].copy_from_slice(&target.ip().octets());header[8..].copy_from_slice(&target.port().to_be_bytes());
+    let header=tcp_header(target);
     send.write_all(&header).await?;
     let mut reply=[0u8;4];timeout(Duration::from_secs(12),recv.read_exact(&mut reply)).await??;
     if &reply!=TCP_READY{return Err(invalid("TCP relay rejected").into())}
@@ -361,11 +375,14 @@ mod tests{
         p[3]=19;assert!(!valid_packet(&p));p[3]=20;p[0]=0x65;assert!(!valid_packet(&p));
     }
     #[test]fn tcp_relay_destination_policy(){
-        let mut h=[0u8;10];h[..4].copy_from_slice(TCP_HELLO);h[4..8].copy_from_slice(&[1,1,1,1]);h[8..].copy_from_slice(&443u16.to_be_bytes());
-        assert_eq!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)),Some("1.1.1.1:443".parse().unwrap()));
-        assert!(tcp_destination(&h,Ipv4Addr::new(1,1,1,1)).is_none());
-        h[4..8].copy_from_slice(&[127,0,0,1]);assert!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)).is_none());
-        h[4..8].copy_from_slice(&[8,8,8,8]);h[8..].fill(0);assert!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)).is_none());
+        let relay=Ipv4Addr::new(192,0,2,1);
+        for addr in ["1.1.1.1:443","[2606:4700:4700::1111]:443"]{
+            let target=addr.parse().unwrap();assert_eq!(tcp_destination(&tcp_header(target),relay),Some(target));
+        }
+        for addr in ["127.0.0.1:443","[::1]:443","[fd77::1]:443","8.8.8.8:0","192.0.2.1:443"]{
+            assert!(tcp_destination(&tcp_header(addr.parse().unwrap()),relay).is_none());
+        }
+
     }
     #[test]fn client_reservation_lifecycle(){
         let id=reserve();assert!(id>0);assert_eq!(reserve(),0);assert_eq!(status(id),0);
