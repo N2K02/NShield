@@ -8,6 +8,8 @@ import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.*
 import java.io.Closeable
+import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -98,6 +100,8 @@ class BondingLabService:VpnService(){
             @Suppress("UNREACHABLE_CODE") error("links")
         }
         val (key,chain,trust)=BondingPreferences.identity(this,config)
+        if(internet&&tryQuic(config,links,key,chain))return
+        check(!stopping)
         val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),trust,null)}
         val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls,internet)
         val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls,internet)
@@ -151,6 +155,95 @@ class BondingLabService:VpnService(){
             }
         }
         }}
+    }
+    /**
+     * Attempt authenticated Multipath QUIC first. No TUN/default route is
+     * created until native confirms server capability and both paths.
+     * A failed preflight can fall back to the existing mutually authenticated
+     * TLS tunnel; an active QUIC VPN is never silently switched to direct traffic.
+     */
+    private suspend fun tryQuic(config:BondingConfig,links:Pair<Network,Network>,key:PrivateKey,chain:Array<X509Certificate>):Boolean{
+        val id=NativeCore.reserveQuic()
+        if(id==0L)return false
+        val done=CompletableDeferred<Int>()
+        var started=false
+        var routed=false
+        var wifi:DatagramSocket?=null
+        var mobile:DatagramSocket?=null
+        var a:ParcelFileDescriptor?=null
+        var b:ParcelFileDescriptor?=null
+        val stopper=Closeable{NativeCore.stopQuic(id)}
+        try{
+            own(stopper)
+            fun socket(network:Network):DatagramSocket{
+                val address=cm.getLinkProperties(network)?.linkAddresses?.map{it.address}
+                    ?.filterIsInstance<Inet4Address>()?.firstOrNull{BondingConfig.usableAddress(it)}
+                    ?:throw java.io.IOException("Physical IPv4 address unavailable")
+                val socket=own(DatagramSocket(null))
+                check(protect(socket))
+                network.bindSocket(socket)
+                socket.bind(InetSocketAddress(address,0))
+                return socket
+            }
+            // Resolve independently and only use an IPv4 address advertised
+            // on both physical paths. No DNS request goes through the VPN.
+            val wa=links.first.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)
+            val ma=links.second.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)
+            val remote=wa.firstOrNull{it in ma}?.hostAddress?:return false
+            wifi=socket(links.first);mobile=socket(links.second)
+            if(wifi.localAddress==mobile.localAddress)return false
+            a=ParcelFileDescriptor.fromDatagramSocket(wifi)
+            b=ParcelFileDescriptor.fromDatagramSocket(mobile)
+            val wifiFd=a.fd;val mobileFd=b.fd
+            val leaf=chain.first().encoded;val ca=BondingPreferences.quicCa(this,config)
+            val signer=NativeQuicSigner(key)
+            ShieldState.status.value="Connecting Multipath QUIC"
+            Thread({
+                val result=try{NativeCore.runQuic(id,wifiFd,mobileFd,config.host,remote,leaf,ca,signer)}
+                    catch(_:Throwable){NativeCore.releaseQuic(id);-1}
+                done.complete(result)
+            },"nshield-mpquic").apply{start()}
+            started=true
+            val ready=withTimeoutOrNull(32_000){
+                while(!done.isCompleted&&!stopping){
+                    if(NativeCore.quicStatus(id)==1)return@withTimeoutOrNull true
+                    delay(100)
+                }
+                false
+            }==true
+            if(!ready||stopping)return false
+            val nativeTun=synchronized(lock){
+                check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
+                check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
+                val builder=Builder().setSession("NShield Multipath QUIC").setMtu(1280)
+                    .setBlocking(false).addAddress("10.77.0.2",32)
+                    .addRoute("0.0.0.0",0).addDnsServer("1.1.1.1").addDnsServer("9.9.9.9")
+                    .setUnderlyingNetworks(arrayOf(links.first,links.second)).addDisallowedApplication(packageName)
+                val prefs=getSharedPreferences("shield",MODE_PRIVATE)
+                AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
+                    .forEach{pkg->try{builder.addDisallowedApplication(pkg)}catch(_:android.content.pm.PackageManager.NameNotFoundException){}}
+                val tun=own(builder.establish()?:error("QUIC VPN interface not established"))
+                routed=true
+                ParcelFileDescriptor.dup(tun.fileDescriptor)
+            }
+            nativeTun.use{check(NativeCore.attachQuicTun(id,it.fd))}
+            ShieldState.status.value="Multipath QUIC active"
+            ShieldState.log("Multipath QUIC: authenticated relay and two validated paths")
+            done.await()
+            if(!stopping)ShieldState.notice.value="Multipath QUIC session ended. Start again to reconnect."
+            return true
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){
+            if(routed)throw java.io.IOException("QUIC tunnel stopped")
+            return false
+        }finally{
+            NativeCore.stopQuic(id)
+            if(started)withContext(NonCancellable){done.await()}else NativeCore.releaseQuic(id)
+            runCatching{a?.close()};runCatching{b?.close()}
+            runCatching{wifi?.close()};runCatching{mobile?.close()}
+            synchronized(lock){resources.remove(stopper);wifi?.let{resources.remove(it)};mobile?.let{resources.remove(it)}}
+            if(!routed&&!stopping)ShieldState.log("Multipath QUIC unavailable; checking authenticated TLS relay")
+        }
     }
     private class SecureLane(val raw:Socket,val tls:SSLSocket):Closeable{
         private val closed=java.util.concurrent.atomic.AtomicBoolean(false)

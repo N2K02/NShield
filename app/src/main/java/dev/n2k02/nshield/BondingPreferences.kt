@@ -81,6 +81,10 @@ internal object BondingPreferences {
         val managers=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply{init(trust)}.trustManagers
         return Triple(key,chain,managers)
     }
+    fun quicCa(context:Context,config:BondingConfig):ByteArray{
+        require(load(context)==config)
+        return cert(decode(prefs(context).getString("ca","").orEmpty())).encoded
+    }
     fun internetApproved(context:Context)=load(context)!=null&&prefs(context).getBoolean("internetApproved",false)
     fun approveInternet(context:Context,approved:Boolean)=prefs(context).edit().putBoolean("internetApproved",approved).commit()
     fun clear(context:Context):Boolean{

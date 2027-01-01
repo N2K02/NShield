@@ -244,7 +244,7 @@ class MainActivity : ComponentActivity() {
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
                                         Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready||automaticBonding)"Start" else "Set up")
                                     }
-                                    Text(if(relayActive)"Private relay server • No VPN" else if(labActive)if(status=="IPv4 bonding active")"IPv4 bonding • VPN" else "Private bonding lab • VPN" else if(automaticBonding)"Automatic relay bonding" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    Text(if(relayActive)"Private relay server • No VPN" else if(labActive)when(status){"Multipath QUIC active"->"Multipath QUIC • VPN";"IPv4 bonding active"->"IPv4 bonding • VPN";else->"Private bonding lab • VPN"} else if(automaticBonding)"Automatic relay bonding" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

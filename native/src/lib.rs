@@ -209,3 +209,48 @@ mod internet_egress;
 
 #[cfg(any(target_os="android",target_os="linux"))]
 mod quic_transport;
+
+#[cfg(target_os="android")]
+mod android_quic_signer;
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_reserveQuic(_:JNIEnv,_:JClass)->i64{quic_transport::reserve()}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_quicStatus(_:JNIEnv,_:JClass,id:i64)->i32{quic_transport::status(id)}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopQuic(_:JNIEnv,_:JClass,id:i64){quic_transport::stop(id)}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_releaseQuic(_:JNIEnv,_:JClass,id:i64){quic_transport::release(id)}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_attachQuicTun(_:JNIEnv,_:JClass,id:i64,fd:i32)->jni::sys::jboolean{
+    use std::os::fd::BorrowedFd;
+    if fd<0{return 0}
+    // Java retains ownership until this call returns.
+    let Ok(owned)=unsafe{BorrowedFd::borrow_raw(fd)}.try_clone_to_owned()else{return 0};
+    if quic_transport::attach(id,std::fs::File::from(owned)){1}else{0}
+}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_runQuic(
+    mut env:JNIEnv,_:JClass,id:i64,wifi:i32,mobile:i32,host:jni::objects::JString,address:jni::objects::JString,
+    leaf:jni::objects::JByteArray,ca:jni::objects::JByteArray,signer:jni::objects::JObject,
+)->i32{
+    use std::{net::{UdpSocket,Ipv4Addr,SocketAddrV4},os::fd::{BorrowedFd,OwnedFd}};
+    let result=(||{
+        if wifi<0||mobile<0||wifi==mobile{return None}
+        fn dup(fd:i32)->Option<OwnedFd>{unsafe{BorrowedFd::borrow_raw(fd)}.try_clone_to_owned().ok()}
+        let wifi=UdpSocket::from(dup(wifi)?);let mobile=UdpSocket::from(dup(mobile)?);
+        let host:String=env.get_string(&host).ok()?.into();
+        let address:String=env.get_string(&address).ok()?.into();
+        let address=address.parse::<Ipv4Addr>().ok()?;
+        let leaf=env.convert_byte_array(leaf).ok()?;let ca=env.convert_byte_array(ca).ok()?;
+        let tls=android_quic_signer::config(env.get_java_vm().ok()?,env.new_global_ref(signer).ok()?,leaf,ca).ok()?;
+        Some(quic_transport::run_client(id,[wifi,mobile],SocketAddrV4::new(address,quic_transport::PORT).into(),host,tls).is_ok())
+    })();
+    quic_transport::release(id);
+    if result==Some(true){0}else{-1}
+}
