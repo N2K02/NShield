@@ -111,7 +111,7 @@ class SystemRouting(private val context:Context) {
     }
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
-    fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
+    fun applyAutomatic(excluded:Set<String>,managed:Boolean=false,leasedMobile:android.net.Network?=null):String = synchronized(policyLock) {
         if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
         if(pending)return@synchronized "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before starting."
@@ -123,8 +123,10 @@ class SystemRouting(private val context:Context) {
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return@synchronized "Connect to validated Wi-Fi first, with no system VPN active."
             val defaultBefore=cm.activeNetwork
-            val mobileNetwork=ParallelLinkProbe.mobileNetwork(cm)
-            val cell=mobileNetwork?.let{cm.getNetworkCapabilities(it)?.linkDownstreamBandwidthKbps}?:0
+            val mobileNetwork=leasedMobile?:ParallelLinkProbe.mobileNetwork(cm)
+            val cellCaps=mobileNetwork?.let{cm.getNetworkCapabilities(it)}
+            if(cellCaps==null||!cellCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||!cellCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!cellCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return@synchronized "Validated cellular link unavailable."
+            val cell=cellCaps.linkDownstreamBandwidthKbps
             val byUid=AppCatalog.candidates(context,excluded)
             ShieldState.log("Accelerator inventory: eligible="+byUid.size+" optedOut="+excluded.size)
             if(byUid.size<2)return@synchronized "At least two eligible non-excluded apps are needed."
@@ -132,7 +134,8 @@ class SystemRouting(private val context:Context) {
             val existing=UidPreference.parse(before)?:return@synchronized "Existing policy could not be safely parsed."
             val fixed=existing.intersect(byUid.keys)
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
-            val demand=UsageDemand.read(context,byUid.keys)
+            val directions=UsageDemand.read(context,byUid.keys)
+            val demand=directions?.totals()
             val calibrated=ParallelLinkProbe.recent(defaultBefore,mobileNetwork)?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
             val estimate=calibrated?.let{AdaptiveCapacity.Estimate(it[0],it[1])}
                 ?:AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
@@ -141,8 +144,16 @@ class SystemRouting(private val context:Context) {
             val wifiWeight=estimate.wifi
             ShieldState.log("Adaptive policy: capacity weights="+wifiWeight+"/"+estimate.mobile+"; history="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
-            val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,estimate.mobile)
-                else NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,estimate.mobile)
+            val wifiUp=active.linkUpstreamBandwidthKbps
+            val mobileUp=cellCaps.linkUpstreamBandwidthKbps
+            val directional=directions!=null&&wifiUp>0&&mobileUp>0
+            val resultIds=when{
+                directional->NativeCore.distributeDirectional(uidList,uidList.map{directions!!.download[it]?:0L}.toLongArray(),
+                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,wifiUp,estimate.mobile,mobileUp)
+                demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,estimate.mobile)
+                else->NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,estimate.mobile)
+            }
+            ShieldState.log("Allocation model: "+(if(directional)"directional" else "aggregate")+" upload estimates="+wifiUp+"/"+mobileUp)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
             if(ids.isEmpty()){
                 if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized "No safe dual-network split."
@@ -158,7 +169,7 @@ class SystemRouting(private val context:Context) {
             if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
             val result=apply(selected,excluded,managed,before,defaultBefore,ids)
             if(pending&&journalMatches()){
-                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
+                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(directional)"Directional demand" else if(demand!=null)"Recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand),byUid.filterKeys{it in ids})
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size)+" demandPermille="+(DemandForecast.mobileSharePermille(ShieldState.routePlan.value?.apps.orEmpty())?:-1))
             }
             if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Capacity unknown: Wi-Fi-first plan." else "Weighted by available link capacity.")
@@ -204,6 +215,11 @@ class SystemRouting(private val context:Context) {
                 if(clear())"Original system preference restored." else "Original routing restored; rollback journal could not be cleared."
             }else "Restore failed; saved journal retained."
         }catch(_:Exception){"Restore failed; saved journal retained."}
+    }
+    /** Re-check only NShield-owned app identities. Never reinterpret a reused UID. */
+    internal fun ownedAppsStillValid():Boolean=synchronized(policyLock){
+        val plan=ShieldState.routePlan.value?:return@synchronized false
+        plan.ownedIdentities.all{(uid,pkg)->selectionUids(setOf(pkg))==setOf(uid)}
     }
     fun journalMatches():Boolean=synchronized(policyLock){runCatching{pending&&prefs.getString("applied",null)?.let{UidPreference.canRestore(read(),it)}==true}.getOrDefault(false)}
     internal fun expectedPolicy():Set<Int> = synchronized(policyLock){if(pending)UidPreference.parse(prefs.getString("applied",null))?:emptySet() else emptySet()}

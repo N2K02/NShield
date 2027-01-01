@@ -28,3 +28,10 @@ internal object DemandForecast {
         return if(total>0)(1000*mobile/total).toInt().coerceIn(0,1000)else null
     }
 }
+
+internal data class DirectionalDemand(val download:Map<Int,Long>,val upload:Map<Int,Long>){
+    fun totals():Map<Int,Long>=(download.keys+upload.keys).associateWith{uid->
+        val rx=(download[uid]?:0L).coerceAtLeast(0)
+        rx+(upload[uid]?:0L).coerceIn(0,Long.MAX_VALUE-rx)
+    }
+}

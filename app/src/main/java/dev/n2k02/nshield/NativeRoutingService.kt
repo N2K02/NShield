@@ -118,7 +118,7 @@ class NativeRoutingService:Service(){
             // NonCancellable ensures journal ownership is recorded even when Stop
             // arrives during the settings write. No other UI writer is enabled.
             val result=withContext(NonCancellable+Dispatchers.IO){
-                if(!routing.pending){val result=routing.applyAutomatic(excluded,true)
+                if(!routing.pending){val result=routing.applyAutomatic(excluded,true,mobileBefore)
                     ownJournal=routing.pending;result}
                 else "Existing policy requires restore."
             }
@@ -149,23 +149,30 @@ class NativeRoutingService:Service(){
             var probedWifi=wifiBefore
             var failedAudits=0
             var nextPolicyCheck=0L
+            var nextIdentityCheck=0L
             var nextSummary=0L
-            var nextMemory=0L
+            var nextMemory=SystemClock.elapsedRealtime()+30_000
             var pairedIntervals=0L
             var observedIntervals=0L
             var lastCpu=android.os.Process.getElapsedCpuTime()
             var lastCpuAt=SystemClock.elapsedRealtime()
             val power=getSystemService(PowerManager::class.java)
             while(currentCoroutineContext().isActive){
-                if(hasVpn())error("Another VPN became active")
+                val defaultCaps=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
+                if(defaultCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)error("Another VPN became active")
                 val now=SystemClock.elapsedRealtime()
                 val interactive=power.isInteractive
                 if(now>=nextPolicyCheck){
                     if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
                     nextPolicyCheck=now+5000
                 }
+                if(now>=nextIdentityCheck){
+                    if(!withContext(Dispatchers.IO){routing.ownedAppsStillValid()})error("Assigned app identity changed; restoring original routing")
+                    nextIdentityCheck=now+30_000
+                }
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
-                val both=w!=null&&m!=null&&defaultWifi()
+                val both=w!=null&&m!=null&&defaultCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true&&
+                    defaultCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&defaultCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 ShieldState.status.value=if(both)"System routing active" else "Recovering network"
                 if(!both){ShieldState.internetHealth.value="Checking network recovery";nextProbe=0}
                 if(w?.network!=probedWifi||m?.network!=probedMobile)nextProbe=0

@@ -98,3 +98,89 @@ mod tests{
     #[test]fn deterministic_extremes(){let p=plan(&[10002,10000,10001,1],&[i64::MAX,i64::MAX,i64::MAX,1],&[],u32::MAX,u32::MAX);assert!(!p.is_empty()&&p.len()<3);assert!(!p.contains(&1));}
     #[test]fn feedback_requires_sustained_evidence(){assert_eq!(feedback(1_000_000,20_000_000,30,3,1),125);assert_eq!(feedback(1,20,30,3,1),100);assert_eq!(feedback(1_000_000,20_000_000,2,3,1),100);assert_eq!(feedback(10_000_000,10_000_000,30,3,1),100);}
 }
+
+// Minimise the worst predicted service time across both links and directions.
+// f64 safely represents the bounded nonnegative weights and avoids integer
+// overflow when capacities and demand are large. Stable UID tie-breaks.
+pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u32,md:u32,mu:u32)->Vec<i32>{
+    if ids.len()!=down.len()||ids.len()!=up.len()||ids.len()>10000{return Vec::new();}
+    if wd==0||wu==0||md==0||mu==0{return Vec::new();}
+    let mut d=BTreeMap::<i32,[f64;2]>::new();
+    for ((&uid,&rx),&tx) in ids.iter().zip(down).zip(up){
+        if (10000..=19999).contains(&uid){
+            let e=d.entry(uid).or_insert([0.0,0.0]);
+            e[0]=e[0].max(rx.max(0) as f64);
+            e[1]=e[1].max(tx.max(0) as f64);
+        }
+    }
+    let n=d.len();if n<2{return Vec::new();}
+    let fixed:BTreeSet<i32>=existing.iter().copied().filter(|u|d.contains_key(u)).collect();
+    if fixed.len()>=n{return Vec::new();}
+    let sum=|items:&BTreeMap<i32,[f64;2]>|items.values().fold([0.0,0.0],|a,v|[a[0]+v[0],a[1]+v[1]]);
+    let observed=sum(&d);
+    for v in d.values_mut(){for i in 0..2{v[i]=v[i].max(observed[i]/(4.0*n as f64));}}
+    let total=sum(&d);
+    let cost=|c:[f64;2]|((total[0]-c[0]).max(0.0)/wd as f64)
+        .max((total[1]-c[1]).max(0.0)/wu as f64)
+        .max(c[0]/md as f64).max(c[1]/mu as f64);
+    let add=|a:[f64;2],b:[f64;2]|[a[0]+b[0],a[1]+b[1]];
+    let sub=|a:[f64;2],b:[f64;2]|[(a[0]-b[0]).max(0.0),(a[1]-b[1]).max(0.0)];
+    let mut selected=fixed.clone();
+    let mut load=fixed.iter().fold([0.0,0.0],|a,u|add(a,d[u]));
+    let mut ordered=d.keys().copied().filter(|u|!fixed.contains(u)).collect::<Vec<_>>();
+    let rank=|v:[f64;2]|(v[0]/(wd.min(md) as f64)).max(v[1]/(wu.min(mu) as f64));
+    ordered.sort_unstable_by(|a,b|rank(d[b]).total_cmp(&rank(d[a])).then_with(||a.cmp(b)));
+    for &id in &ordered{
+        if selected.len()<n-1&&cost(add(load,d[&id]))<cost(load){
+            load=add(load,d[&id]);selected.insert(id);
+        }
+    }
+    if selected.is_empty(){
+        if let Some(&id)=ordered.iter().min_by(|a,b|cost(d[a]).total_cmp(&cost(d[b])).then(a.cmp(b))){
+            selected.insert(id);load=d[&id];
+        }
+    }
+    // Two bounded refinements; no full quadratic search across installed apps.
+    for _ in 0..2{
+        let mut best=cost(load);let mut change=None;
+        let mut consider=|remove:Option<i32>,insert:Option<i32>|{
+            let count=selected.len()-usize::from(remove.is_some())+usize::from(insert.is_some());
+            if count==0||count>=n{return;}
+            let next=add(sub(load,remove.map(|u|d[&u]).unwrap_or([0.0,0.0])),insert.map(|u|d[&u]).unwrap_or([0.0,0.0]));
+            let c=cost(next);
+            if c+best.abs()*1e-12<best{best=c;change=Some((remove,insert,next));}
+        };
+        let a=ordered.iter().copied().filter(|u|selected.contains(u)).collect::<Vec<_>>();
+        let b=ordered.iter().copied().filter(|u|!selected.contains(u)).collect::<Vec<_>>();
+        for &u in &a{consider(Some(u),None);}
+        for &u in &b{consider(None,Some(u));}
+        for &x in a.iter().take(12).chain(a.iter().rev().take(12)){
+            for &y in b.iter().take(12).chain(b.iter().rev().take(12)){consider(Some(x),Some(y));}
+        }
+        if let Some((remove,insert,next))=change{
+            if let Some(u)=remove{selected.remove(&u);}
+            if let Some(u)=insert{selected.insert(u);}
+            load=next;
+        }else{break;}
+    }
+    selected.difference(&fixed).copied().collect()
+}
+#[cfg(test)]
+mod directional_tests{
+    use super::*;
+    #[test]fn upload_and_download_different_links(){
+        let ids=[10001,10002];let p=directional(&ids,&[1000,0],&[0,1000],&[],100,10,20,100);
+        assert_eq!(p,vec![10002]);
+    }
+    #[test]fn excludes_fixed_and_invalid_and_keeps_default(){
+        let p=directional(&[10001,10002,10003,42],&[100,20,10,999],&[1,10,20,999],&[10001],100,30,20,15);
+        assert!(!p.contains(&10001)&&!p.contains(&42)&&p.len()<2);
+    }
+    #[test]fn finite_extremes_and_determinism(){
+        let ids=[10001,10002,10003];let v=[i64::MAX;3];
+        let p=directional(&ids,&v,&v,&[],u32::MAX,1,1,u32::MAX);
+        assert!(!p.is_empty()&&p.len()<3);
+        assert_eq!(p,directional(&ids,&v,&v,&[],u32::MAX,1,1,u32::MAX));
+        assert!(directional(&ids,&v,&v,&[],0,1,1,1).is_empty());
+    }
+}

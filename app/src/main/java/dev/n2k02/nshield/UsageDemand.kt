@@ -14,19 +14,20 @@ internal object UsageDemand {
         ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,Process.myUid(),c.packageName)==AppOpsManager.MODE_ALLOWED
     }.getOrDefault(false)
     @Suppress("DEPRECATION")
-    fun read(c:Context,eligible:Set<Int>):Map<Int,Long>?{
+    fun read(c:Context,eligible:Set<Int>):DirectionalDemand?{
         if(!allowed(c)||eligible.isEmpty())return null
         val manager=c.getSystemService(NetworkStatsManager::class.java)
         val end=System.currentTimeMillis()
         val daily=query(manager,eligible,end-24*60*60*1000L,end)?:return null
         val recent=query(manager,eligible,end-2*60*60*1000L,end)
-        val result=DemandForecast.combine(daily,recent,eligible)
-        ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.values.count{it>0}+" recentActive="+(recent?.values?.count{it>0}?:-1)+" model="+if(recent!=null)"2h+24h" else "24h fallback")
-        return result.takeIf{it.values.any{n->n>0}}
+        val result=DirectionalDemand(DemandForecast.combine(daily.download,recent?.download,eligible),
+            DemandForecast.combine(daily.upload,recent?.upload,eligible))
+        ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.totals().values.count{it>0}+" recentActive="+(recent?.totals()?.values?.count{it>0}?:-1)+" model="+if(recent!=null)"2h+24h" else "24h fallback")
+        return result.takeIf{it.totals().values.any{n->n>0}}
     }
     @Suppress("DEPRECATION")
-    private fun query(manager:NetworkStatsManager,eligible:Set<Int>,start:Long,end:Long):Map<Int,Long>?{
-        val totals=mutableMapOf<Int,Long>()
+    private fun query(manager:NetworkStatsManager,eligible:Set<Int>,start:Long,end:Long):DirectionalDemand?{
+        val down=mutableMapOf<Int,Long>();val up=mutableMapOf<Int,Long>()
         return runCatching{
             for(type in listOf(ConnectivityManager.TYPE_WIFI,ConnectivityManager.TYPE_MOBILE)){
                 val stats=manager.querySummary(type,null,start,end)?:return null
@@ -36,21 +37,20 @@ internal object UsageDemand {
                     while(stats.hasNextBucket()&&count++<100_000){
                         if(!stats.getNextBucket(bucket))break
                         if(bucket.uid !in eligible)continue
-                        val previous=totals[bucket.uid]?:0L
-                        totals[bucket.uid]=previous+bucket.rxBytes.coerceIn(0,Long.MAX_VALUE-previous)
-                        val rx=totals.getValue(bucket.uid)
-                        totals[bucket.uid]=rx+bucket.txBytes.coerceIn(0,Long.MAX_VALUE-rx)
+                        val rx=down[bucket.uid]?:0L;val tx=up[bucket.uid]?:0L
+                        down[bucket.uid]=rx+bucket.rxBytes.coerceIn(0,Long.MAX_VALUE-rx)
+                        up[bucket.uid]=tx+bucket.txBytes.coerceIn(0,Long.MAX_VALUE-tx)
                     }
                     if(stats.hasNextBucket())return null
                 }finally{stats.close()}
             }
-            totals
+            DirectionalDemand(down,up)
         }.getOrNull()
     }
 }
 internal enum class RoutePreference { MOBILE, DEFAULT, EXISTING_MOBILE }
 internal data class RouteApp(val pkg:String,val preference:RoutePreference,val recentBytes:Long?)
-internal data class RoutePlan(val mobile:Int,val defaultRoute:Int,val method:String,val settingsVerified:Boolean,val apps:List<RouteApp> = emptyList())
+internal data class RoutePlan(val mobile:Int,val defaultRoute:Int,val method:String,val settingsVerified:Boolean,val apps:List<RouteApp> = emptyList(),val ownedIdentities:Map<Int,String> = emptyMap())
 internal object RouteAssignments{
     fun build(packages:Map<Int,String>,added:Set<Int>,existing:Set<Int>,usage:Map<Int,Long>?):List<RouteApp> =
         packages.map{(uid,pkg)->
