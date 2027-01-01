@@ -49,16 +49,25 @@ pub fn plan(ids:&[i32],weights:&[i64],existing:&[i32],wifi:u32,mobile:u32)->Vec<
         let next=load-remove.map(|u|demand[&u]).unwrap_or(0)+add.map(|u|demand[&u]).unwrap_or(0);
         if cost(next)<best{best=cost(next);change=Some((remove,add));}
     };
-    let mut a=selected.iter().copied().filter(|u|!fixed.contains(u)).collect::<Vec<_>>();
-    let mut b=demand.keys().copied().filter(|u|!selected.contains(u)).collect::<Vec<_>>();
+    let a=selected.iter().copied().filter(|u|!fixed.contains(u)).collect::<Vec<_>>();
+    let b=demand.keys().copied().filter(|u|!selected.contains(u)).collect::<Vec<_>>();
     for &id in &a{consider(Some(id),None);}
     for &id in &b{consider(None,Some(id));}
-    fn shortlist(v:&mut Vec<i32>,d:&BTreeMap<i32,u128>)->Vec<i32>{
-        v.sort_unstable_by_key(|u|(d[u],*u));
-        let mut out=v.iter().take(12).chain(v.iter().rev().take(12)).copied().collect::<Vec<_>>();
-        out.sort_unstable();out.dedup();out
+    // For any removal, the bottleneck cost falls then rises as the replacement
+    // demand increases. Check both neighbours of the crossover, including
+    // middle-weight apps, without comparing every pair of installed UIDs.
+    let mut candidates:Vec<_>=b.into_iter().map(|id|(demand[&id],id)).collect();
+    candidates.sort_unstable();
+    for id in a {
+        let remaining=load-demand[&id];
+        let pivot=candidates.partition_point(|&(weight,_)|{
+            let next=remaining+weight;
+            next*w < (total-next)*m
+        });
+        for &(_,other) in &candidates[pivot.saturating_sub(1)..(pivot+1).min(candidates.len())] {
+            consider(Some(id),Some(other));
+        }
     }
-    for x in shortlist(&mut a,&demand){for y in shortlist(&mut b,&demand){consider(Some(x),Some(y));}}
     if let Some((remove,add))=change{
         if let Some(u)=remove{selected.remove(&u);}
         if let Some(u)=add{selected.insert(u);}
@@ -80,6 +89,15 @@ pub fn feedback(wifi_bytes:i64,mobile_bytes:i64,intervals:i32,wifi_weight:i32,mo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn middle_weight_swap_reaches_capacity_ratio() {
+        let ids:Vec<i32>=(10000..10040).collect();
+        let weights:Vec<i64>=(21..=60).rev().collect();
+        let chosen=plan(&ids,&weights,&[],1,9);
+        let load:i64=chosen.iter().map(|&uid|weights[(uid-10000) as usize]).sum();
+        assert_eq!(load,1458); // 90% of 1620. Extreme-only swaps left 1462.
+        assert_eq!(chosen,plan(&ids,&weights,&[],1,9));
+    }
     #[test]fn protects_heavy_wifi(){let p=plan(&[10000,10001,10002],&[80,20,10],&[],3,1);assert!(!p.contains(&10000));assert!(!p.is_empty());}
     #[test]fn fixed_preserved(){let p=plan(&[10000,10001,10002],&[80,20,10],&[10000],3,1);assert!(!p.contains(&10000));assert!(p.len()<2);}
     #[test]fn sparse_history_explores(){

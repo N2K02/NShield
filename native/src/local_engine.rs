@@ -15,9 +15,9 @@ struct Evidence {
 }
 impl Evidence {
     fn observe(&mut self,handle:i64,now:i64,elapsed:i64,bytes:[i64;2]){
-        if handle==0||now<0||!(500..=5000).contains(&elapsed)||bytes.iter().any(|b|*b<0){return;}
+        if handle==0||now<0||!(500..=5000).contains(&elapsed)||bytes.iter().any(|b|*b<0){self.count=[0;2];return;}
         if self.handle!=handle||now<self.last{*self=Self{handle,..Self::default()};}
-        if now==self.last&&self.last!=0{return;}
+        if now==self.last&&(self.last!=0||self.count!=[0;2]){return;}
         if now-self.last>MAX_GAP{self.count=[0;2];}
         self.last=now;
         for i in 0..2{
@@ -58,7 +58,9 @@ impl Evidence {
 struct History{wifi:Evidence,mobile:Evidence}
 impl History{
     fn observe(&mut self,handles:[i64;2],now:i64,elapsed:i64,bytes:[i64;4]){
-        if handles[0]==handles[1]||handles.contains(&0){return;}
+        if handles[0]==handles[1]||handles.contains(&0){
+            self.wifi.count=[0;2];self.mobile.count=[0;2];return;
+        }
         self.wifi.observe(handles[0],now,elapsed,[bytes[0],bytes[1]]);
         self.mobile.observe(handles[1],now,elapsed,[bytes[2],bytes[3]]);
     }
@@ -185,6 +187,25 @@ mod tests{
         h.observe([1,2],21000,0,[1000000;4]);
         h.observe([1,1],22000,1000,[1000000;4]);
         assert_eq!(h.weights([1,2],22000,base),base);
+    }
+    #[test]
+    fn reset_breaks_only_the_affected_links_streak(){
+        let mut h=History::default();
+        for now in [1000,2000]{h.observe([1,2],now,1000,[1_000_000;4]);}
+        h.observe([1,2],3000,1000,[-1,0,1_000_000,1_000_000]);
+        h.observe([1,2],4000,1000,[1_000_000;4]);
+        assert_eq!(h.measured([1,2],4000),[0,0,8000,8000]);
+        h.observe([1,1],5000,1000,[1_000_000;4]);
+        for now in [6000,7000]{h.observe([1,2],now,1000,[1_000_000;4]);}
+        assert_eq!(h.measured([1,2],7000),[0,0,8000,8000]);
+        h.observe([1,2],8000,1000,[1_000_000;4]);
+        assert_eq!(h.measured([1,2],8000),[8000;4]);
+    }
+    #[test]
+    fn replayed_zero_timestamp_never_establishes_capacity(){
+        let mut h=History::default();
+        for _ in 0..3{h.observe([1,2],0,1000,[1_000_000;4]);}
+        assert_eq!(h.measured([1,2],0),[0;4]);
     }
     #[test]fn worker_plan_and_shutdown(){
         let s=launch(History::default()).unwrap();
