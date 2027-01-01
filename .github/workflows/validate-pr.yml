@@ -49,5 +49,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
+          gradle --no-daemon testDebugUnitTest lintDebug assembleDebug || {
+            report=app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+            if [ -f "$report" ]; then grep -E -A3 'Error:' "$report" | head -120 || true; fi
+            exit 1
+          }
           test -s app/build/outputs/apk/debug/app-debug.apk
