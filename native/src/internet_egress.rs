@@ -5,7 +5,8 @@ use smoltcp::{iface::{Config,Interface,SocketSet,SocketHandle},phy::{Device,Devi
     socket::tcp, time::Instant as SmolInstant, wire::{HardwareAddress,IpAddress,IpCidr}};
 use socket2::{Domain,Protocol,Socket,Type};
 use std::{collections::{HashMap,VecDeque},hash::{BuildHasher,Hasher},io::{self,Read,Write},
-    net::{Ipv4Addr,SocketAddr,SocketAddrV4,TcpStream,UdpSocket,Shutdown},os::unix::net::UnixDatagram,
+    net::{Ipv4Addr,SocketAddr,SocketAddrV4,TcpStream,UdpSocket,Shutdown},os::unix::net::{UnixDatagram,UnixStream},
+    sync::{Arc,atomic::{AtomicI32,Ordering}},
     time::{Duration,Instant}};
 const CLIENT:[u8;4]=[10,77,0,2];
 const MAX_TCP:usize=64;
@@ -15,7 +16,7 @@ const QUEUE:usize=32;
 const MTU:usize=1280;
 pub(crate) const ALPN:&[u8]=b"nshield-ipv4/1";
 
-fn public(ip:[u8;4])->bool{
+pub(crate) fn public(ip:[u8;4])->bool{
     let [a,b,c,_]=ip;
     // Block local, shared NAT, multicast, reserved, special-use and
     // documentation prefixes. Public-IP traffic only, including public DNS.
@@ -95,8 +96,35 @@ fn nonblocking_tcp(addr:SocketAddr)->io::Result<(TcpStream,bool)>{
     tcp.set_nodelay(true)?;
     Ok((tcp,ready))
 }
+// Both legacy TCP egress and the client-side QUIC split use the same
+// smoltcp termination, bounded buffers and half-close handling.
+enum Upstream{
+    Tcp(TcpStream),
+    Quic{socket:UnixStream,state:Arc<AtomicI32>,task:tokio::task::JoinHandle<()>},
+}
+impl Read for Upstream{
+    fn read(&mut self,b:&mut[u8])->io::Result<usize>{match self{Self::Tcp(s)=>s.read(b),Self::Quic{socket,..}=>socket.read(b)}}
+}
+impl Write for Upstream{
+    fn write(&mut self,b:&[u8])->io::Result<usize>{match self{Self::Tcp(s)=>s.write(b),Self::Quic{socket,..}=>socket.write(b)}}
+    fn flush(&mut self)->io::Result<()>{Ok(())}
+}
+impl Upstream{
+    fn ready(&self)->io::Result<bool>{
+        match self{
+            Self::Tcp(s)=>match s.take_error()?{Some(e)=>Err(e),None=>Ok(s.peer_addr().is_ok())},
+            Self::Quic{state,..}=>match state.load(Ordering::Acquire){1=>Ok(true),0=>Ok(false),_=>Err(io::Error::other("QUIC upstream rejected"))},
+        }
+    }
+    fn shutdown(&self,how:Shutdown)->io::Result<()>{
+        match self{Self::Tcp(s)=>s.shutdown(how),Self::Quic{socket,..}=>socket.shutdown(how)}
+    }
+}
+impl Drop for Upstream{
+    fn drop(&mut self){if let Self::Quic{task,..}=self{task.abort()}}
+}
 struct TcpFlow{
-    dev:Dev,iface:Interface,sockets:SocketSet<'static>,handle:SocketHandle,up:TcpStream,connected:bool,
+    dev:Dev,iface:Interface,sockets:SocketSet<'static>,handle:SocketHandle,up:Upstream,connected:bool,
     created:Instant,last:Instant,write_closed:bool,read_closed:bool,down:Vec<u8>,offset:usize,
 }
 impl TcpFlow{
@@ -105,6 +133,9 @@ impl TcpFlow{
         Self::with_upstream(f,now,t,up,connected)
     }
     fn with_upstream(f:Flow,now:Instant,t:SmolInstant,up:TcpStream,connected:bool)->io::Result<Self>{
+        Self::with_backend(f,now,t,Upstream::Tcp(up),connected)
+    }
+    fn with_backend(f:Flow,now:Instant,t:SmolInstant,up:Upstream,connected:bool)->io::Result<Self>{
         let mut dev=Dev::default();
         let mut config=Config::new(HardwareAddress::Ip);
         config.random_seed=std::collections::hash_map::RandomState::new().build_hasher().finish();
@@ -125,12 +156,10 @@ impl TcpFlow{
         {
             let s=self.sockets.get_mut::<tcp::Socket>(self.handle);
             if !self.connected{
-                match self.up.take_error(){
-                    Ok(Some(_))|Err(_)=>s.abort(),
-                    Ok(None)=>{
-                        if self.up.peer_addr().is_ok(){self.connected=true}
-                        else if now.duration_since(self.created)>Duration::from_secs(10){s.abort()}
-                    }
+                match self.up.ready(){
+                    Ok(true)=>self.connected=true,
+                    Ok(false) if now.duration_since(self.created)<=Duration::from_secs(15)=>{},
+                    _=>s.abort(),
                 }
             }
             if self.connected{
@@ -218,6 +247,43 @@ impl Egress{
         });
     }
 }
+/// Client-side TCP Boost: each approved TCP flow gets a separate reliable
+/// QUIC byte stream over the same multipath connection. Raw TCP packets do
+/// not traverse the packet tunnel; UDP continues through the packet stream.
+pub(crate) struct TcpBoost{
+    flows:HashMap<Flow,TcpFlow>,started:Instant,connection:noq::Connection,
+}
+impl TcpBoost{
+    pub(crate) fn new(connection:noq::Connection)->Self{Self{flows:HashMap::new(),started:Instant::now(),connection}}
+    fn timestamp(&self,now:Instant)->SmolInstant{SmolInstant::from_millis(now.saturating_duration_since(self.started).as_millis().min(i64::MAX as u128)as i64)}
+    /// Return true for every IPv4 TCP packet, even rejected packets. They
+    /// must not be accidentally sent through a second transport.
+    pub(crate) fn ingest(&mut self,p:&[u8],now:Instant)->bool{
+        if p.get(9)!=Some(&6){return false}
+        let Some((6,f))=parse(p)else{return true};
+        let t=self.timestamp(now);
+        if !self.flows.contains_key(&f){
+            if self.flows.len()>=MAX_TCP-2||p[33]&0x17!=0x02{return true}
+            let Ok((local,remote))=UnixStream::pair()else{return true};
+            if local.set_nonblocking(true).is_err()||remote.set_nonblocking(true).is_err(){return true}
+            let Ok(remote)=tokio::net::UnixStream::from_std(remote)else{return true};
+            let state=Arc::new(AtomicI32::new(0));let signal=state.clone();let conn=self.connection.clone();
+            let task=tokio::spawn(async move{
+                if crate::quic_transport::open_tcp(conn,f.addr(),remote,&signal).await.is_err(){signal.store(-1,Ordering::Release);}
+            });
+            let up=Upstream::Quic{socket:local,state,task};
+            if let Ok(flow)=TcpFlow::with_backend(f,now,t,up,false){self.flows.insert(f,flow);}else{return true}
+        }
+        if let Some(flow)=self.flows.get_mut(&f){
+            if flow.dev.rx.len()<QUEUE{flow.dev.rx.push_back(p.to_vec());flow.last=now}
+        }
+        true
+    }
+    pub(crate) fn tick(&mut self,now:Instant,out:&UnixDatagram){
+        let t=self.timestamp(now);self.flows.retain(|_,flow|flow.tick(now,t,out));
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

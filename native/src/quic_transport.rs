@@ -6,10 +6,12 @@ use std::{fs::File,io::{self,Read,Write},net::{Ipv4Addr,SocketAddr,UdpSocket},os
     sync::{Arc,Mutex,atomic::{AtomicBool,AtomicI32,AtomicI64,Ordering}},thread,time::{Duration,Instant}};
 use tokio::{sync::mpsc,time::{sleep,timeout},io::AsyncReadExt};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
-pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/1";
+pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/2";
 pub const PORT:u16=8443;
 const HELLO:&[u8;4]=b"NQP1";
-const READY:&[u8;4]=b"NQA1";
+const READY:&[u8;4]=b"NQA2";
+const TCP_HELLO:&[u8;4]=b"NQT1";
+const TCP_READY:&[u8;4]=b"NTA1";
 const MTU:usize=1280;
 const QUEUE:usize=64;
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
@@ -67,6 +69,62 @@ fn expected_client(conn:&Connection,cert:&[u8])->bool{
     conn.peer_identity().and_then(|p|p.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>().ok())
         .and_then(|chain|chain.first().map(|leaf|leaf.as_ref()==cert)).unwrap_or(false)
 }
+fn tcp_destination(header:&[u8;10],relay:Ipv4Addr)->Option<SocketAddr>{
+    if &header[..4]!=TCP_HELLO{return None}
+    let ip:[u8;4]=header[4..8].try_into().ok()?;
+    let port=u16::from_be_bytes([header[8],header[9]]);
+    if port==0||!internet_egress::public(ip)||ip==relay.octets(){return None}
+    Some((Ipv4Addr::from(ip),port).into())
+}
+async fn server_tcp(mut send:SendStream,mut recv:RecvStream,relay:Ipv4Addr)->Result<()>{
+    let mut header=[0u8;10];timeout(Duration::from_secs(5),recv.read_exact(&mut header)).await??;
+    let target=tcp_destination(&header,relay).ok_or_else(||invalid("TCP destination denied"))?;
+    let socket=timeout(Duration::from_secs(10),tokio::net::TcpStream::connect(target)).await??;
+    socket.set_nodelay(true)?;
+    send.write_all(TCP_READY).await?;
+    nshield_quic_lab::bridge_tcp(send,recv,socket).await?;
+    Ok(())
+}
+async fn accept_tcp(conn:Connection,relay:Ipv4Addr)->Result<()>{
+    let mut tasks=tokio::task::JoinSet::new();
+    loop{
+        tokio::select!{
+            next=conn.accept_bi(),if tasks.len()<62=>{
+                let (send,recv)=next?;
+                tasks.spawn(async move{let _=server_tcp(send,recv,relay).await;});
+            }
+            _=tasks.join_next(),if !tasks.is_empty()=>{},
+            _=conn.closed()=>return Ok(()),
+        }
+    }
+}
+/// A client-side Unix stream feeds bytes from the local smoltcp endpoint.
+/// The remote relay connects to the numeric destination, then acknowledges.
+/// No origin socket is opened on the Android client; app TLS stays opaque.
+pub(crate) async fn open_tcp(conn:Connection,target:SocketAddr,local:tokio::net::UnixStream,state:&AtomicI32)->Result<()>{
+    use tokio::io::AsyncWriteExt;
+    let SocketAddr::V4(target)=target else{return Err(invalid("IPv4 only").into())};
+    if !internet_egress::public(target.ip().octets())||target.port()==0{return Err(invalid("TCP destination denied").into())}
+    let (mut send,mut recv)=timeout(Duration::from_secs(5),conn.open_bi()).await??;
+    let mut header=[0u8;10];header[..4].copy_from_slice(TCP_HELLO);
+    header[4..8].copy_from_slice(&target.ip().octets());header[8..].copy_from_slice(&target.port().to_be_bytes());
+    send.write_all(&header).await?;
+    let mut reply=[0u8;4];timeout(Duration::from_secs(12),recv.read_exact(&mut reply)).await??;
+    if &reply!=TCP_READY{return Err(invalid("TCP relay rejected").into())}
+    state.store(1,Ordering::Release);
+    let(mut rd,mut wr)=local.into_split();
+    let upload=async{
+        tokio::io::copy(&mut rd,&mut send).await?;
+        send.finish().map_err(io::Error::other)?;
+        Ok::<(),io::Error>(())
+    };
+    let download=async{
+        tokio::io::copy(&mut recv,&mut wr).await?;wr.shutdown().await?;
+        Ok::<(),io::Error>(())
+    };
+    tokio::try_join!(upload,download)?;Ok(())
+}
+
 async fn server_session(conn:Connection,cert:&[u8],relay_ip:Ipv4Addr,stop:&AtomicBool)->Result<()>{
     if !expected_client(&conn,cert)||!conn.is_multipath_enabled(){
         conn.close(1u32.into(),b"unauthorized");return Err(invalid("unauthorized client").into())
@@ -81,6 +139,7 @@ async fn server_session(conn:Connection,cert:&[u8],relay_ip:Ipv4Addr,stop:&Atomi
         r=recv_frames(recv,input_tx)=>r,
         r=send_frames(send,output_rx)=>r,
         r=relay_packets(input_rx,output_tx,relay_ip)=>r,
+        r=accept_tcp(conn.clone(),relay_ip)=>r,
         _=cancelled(stop)=>Ok(()),
         _=conn.closed()=>Ok(()),
     };
@@ -136,7 +195,9 @@ pub fn attach(id:i64,tun:File)->bool{
     if g.is_some(){return false}
     *g=Some(tun);true
 }
-async fn client_packets(mut tun:File,mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>)->Result<()>{
+async fn client_packets(mut tun:File,mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>,conn:Connection)->Result<()>{
+    let mut boost=internet_egress::TcpBoost::new(conn);
+    let (out,read)=UnixDatagram::pair()?;out.set_nonblocking(true)?;read.set_nonblocking(true)?;
     let mut buf=[0u8;65536];let mut pending=None;
     loop{
         // Do not discard unsent packets simply because the QUIC window is
@@ -152,15 +213,26 @@ async fn client_packets(mut tun:File,mut incoming:mpsc::Receiver<Vec<u8>>,outgoi
             for _ in 0..32{
                 match tun.read(&mut buf){
                     Ok(0)=>return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"TUN closed").into()),
-                    Ok(n) if valid_packet(&buf[..n])=>match outgoing.try_send(buf[..n].to_vec()){
+                    Ok(n) if valid_packet(&buf[..n])=>{
+                        if boost.ingest(&buf[..n],Instant::now()){continue}
+                        match outgoing.try_send(buf[..n].to_vec()){
                         Ok(())=>{},
                         Err(mpsc::error::TrySendError::Full(p))=>{pending=Some(p);break},
                         Err(mpsc::error::TrySendError::Closed(_))=>return Ok(()),
+                        }
                     },
                     Ok(_)=>{},
                     Err(e) if would_block(&e)=>break,
                     Err(e)=>return Err(e.into()),
                 }
+            }
+        }
+        boost.tick(Instant::now(),&out);
+        for _ in 0..32{
+            match read.recv(&mut buf){
+                Ok(n)=>match tun.write(&buf[..n]){Ok(w) if w==n=>{},Ok(_)=>return Err(invalid("partial TCP TUN write").into()),Err(e) if would_block(&e)=>{},Err(e)=>return Err(e.into())},
+                Err(e) if would_block(&e)=>break,
+                Err(e)=>return Err(e.into()),
             }
         }
         for _ in 0..32{
@@ -203,7 +275,7 @@ pub fn run_client(id:i64,sockets:[UdpSocket;2],remote:SocketAddr,host:String,tls
                 let r=tokio::select!{
                     r=recv_frames(recv,input_tx)=>r,
                     r=send_frames(send,output_rx)=>r,
-                    r=client_packets(tun,input_rx,output_tx)=>r,
+                    r=client_packets(tun,input_rx,output_tx,conn.clone())=>r,
                     _=conn.closed()=>Err(io::Error::other("QUIC tunnel ended").into()),
                 };
                 conn.close(0u32.into(),b"client ended");r
@@ -219,6 +291,13 @@ mod tests{
     #[test]fn rejects_invalid_framing(){
         let mut p=vec![0;20];p[0]=0x45;p[3]=20;assert!(valid_packet(&p));
         p[3]=19;assert!(!valid_packet(&p));p[3]=20;p[0]=0x65;assert!(!valid_packet(&p));
+    }
+    #[test]fn tcp_relay_destination_policy(){
+        let mut h=[0u8;10];h[..4].copy_from_slice(TCP_HELLO);h[4..8].copy_from_slice(&[1,1,1,1]);h[8..].copy_from_slice(&443u16.to_be_bytes());
+        assert_eq!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)),Some("1.1.1.1:443".parse().unwrap()));
+        assert!(tcp_destination(&h,Ipv4Addr::new(1,1,1,1)).is_none());
+        h[4..8].copy_from_slice(&[127,0,0,1]);assert!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)).is_none());
+        h[4..8].copy_from_slice(&[8,8,8,8]);h[8..].fill(0);assert!(tcp_destination(&h,Ipv4Addr::new(192,0,2,1)).is_none());
     }
     #[test]fn client_reservation_lifecycle(){
         let id=reserve();assert!(id>0);assert_eq!(reserve(),0);assert_eq!(status(id),0);
