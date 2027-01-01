@@ -2,6 +2,7 @@ package dev.n2k02.nshield
 import kotlinx.coroutines.flow.MutableStateFlow
 object ShieldState {
     internal val frameworkAudit = MutableStateFlow(RoutingAuditResult.NOT_CHECKED)
+    internal val allocationStatus=MutableStateFlow("Not started")
     internal val routePlan = MutableStateFlow<RoutePlan?>(null)
     internal val linkActivity = MutableStateFlow(LinkActivity("Waiting for traffic",false))
     val nativeActive = MutableStateFlow(false)

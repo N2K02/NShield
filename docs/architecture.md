@@ -19,3 +19,5 @@ The Rust engine owns decisions; Kotlin uses the Android SDK for permissions, lif
 - [AOSP ConnectivityService](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/service/src/com/android/server/ConnectivityService.java): UID policy and network selection.
 - [Android Network](https://developer.android.com/reference/android/net/Network): network-specific connections.
 - [Linux MPTCP](https://docs.kernel.org/networking/mptcp.html): endpoint-negotiated multipath TCP.
+
+Startup demand uses short, recent and daily accounting; the short-window relative distribution is blended only with adequate evidence. The live allocator skips package scans without Usage Access and queries foreground history only for potential adjustments. Long-running foreground activities remain protected where Android event history is available.

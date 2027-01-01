@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
         val mt by ShieldState.nativeMobile.collectAsState()
         val activity by ShieldState.linkActivity.collectAsState()
         val health by ShieldState.internetHealth.collectAsState()
+        val allocation by ShieldState.allocationStatus.collectAsState()
         val notice by ShieldState.notice.collectAsState()
         val audit by ShieldState.frameworkAudit.collectAsState()
         val ready=permission?.ready==true
@@ -221,6 +222,8 @@ class MainActivity : ComponentActivity() {
                             if(active)SettingsGroup{
                                 StatusTile("Internet",health,health.contains("reachable",true))
                                 StatusTile("Traffic",activity.label,activity.bothObserved)
+                                StatusTile("Allocation",allocation,permission?.usageGranted==true)
+                                if(permission?.usageGranted==false)TextButton(onClick={page="Shizuku"}){Text("Enable adaptive allocation") }
                                 when(audit){
                                     RoutingAuditResult.CELLULAR->StatusTile("Routing","Android cellular preference verified",true)
                                     RoutingAuditResult.FALLBACK->StatusTile("Routing","Android reports a fallback route",false)

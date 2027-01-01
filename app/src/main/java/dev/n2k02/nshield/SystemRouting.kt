@@ -172,7 +172,7 @@ class SystemRouting(private val context:Context) {
             if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
             val result=apply(selected,excluded,managed,before,defaultBefore,ids)
             if(pending&&journalMatches()){
-                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(directional)"Directional demand" else if(demand!=null)"Recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand),byUid.filterKeys{it in ids})
+                ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(directional)"Directional demand" else if(demand!=null)"Short + recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand),byUid.filterKeys{it in ids})
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size)+" demandPermille="+(DemandForecast.mobileSharePermille(ShieldState.routePlan.value?.apps.orEmpty())?:-1))
             }
             if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Capacity unknown: Wi-Fi-first plan." else "Weighted by available link capacity.")

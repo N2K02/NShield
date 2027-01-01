@@ -20,9 +20,11 @@ internal object UsageDemand {
         val end=System.currentTimeMillis()
         val daily=query(manager,eligible,end-24*60*60*1000L,end)?:return null
         val recent=query(manager,eligible,end-2*60*60*1000L,end)
-        val result=DirectionalDemand(DemandForecast.combine(daily.download,recent?.download,eligible),
-            DemandForecast.combine(daily.upload,recent?.upload,eligible))
-        ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.totals().values.count{it>0}+" recentActive="+(recent?.totals()?.values?.count{it>0}?:-1)+" model="+if(recent!=null)"2h+24h" else "24h fallback")
+        val short=query(manager,eligible,end-15*60_000L,end)
+        val result=DirectionalDemand(
+            DemandForecast.withShortWindow(DemandForecast.combine(daily.download,recent?.download,eligible),short?.download,eligible),
+            DemandForecast.withShortWindow(DemandForecast.combine(daily.upload,recent?.upload,eligible),short?.upload,eligible))
+        ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.totals().values.count{it>0}+" recentActive="+(recent?.totals()?.values?.count{it>0}?:-1)+" shortActive="+(short?.totals()?.values?.count{it>0}?:-1)+" model=15m+2h+24h (when available)")
         return result.takeIf{it.totals().values.any{n->n>0}}
     }
     /** Fixed-anchor cumulative summary. Android may batch usage accounting;
@@ -31,24 +33,28 @@ internal object UsageDemand {
         if(!allowed(c)||eligible.isEmpty()||end<=start)return null
         return query(c.getSystemService(NetworkStatsManager::class.java),eligible,start,end)
     }
-    /** Protect packages seen resuming in the recent event window. No events
-     * means unknown foreground state: do not attempt a move. */
+    /** Track resumed packages across a longer window, including apps that
+     * remain visible for more than ten minutes. Unknown/truncated event
+     * history is not permission to change a foreground app's preference. */
+    @Suppress("DEPRECATION")
     fun recentlyForeground(c:Context,packages:Map<Int,String>,now:Long):Set<Int>?{
         if(!allowed(c))return null
         return runCatching{
             val manager=c.getSystemService(android.app.usage.UsageStatsManager::class.java)
-            val events=manager.queryEvents(now-10*60_000L,now)?:return null
+            val events=manager.queryEvents(now-24*60*60_000L,now)?:return null
             val byPackage=packages.entries.associate{it.value to it.key}
-            val locked=mutableSetOf<Int>();val event=android.app.usage.UsageEvents.Event()
-            var count=0;var resumed=false
+            val tracker=ForegroundProtection(now)
+            val event=android.app.usage.UsageEvents.Event()
+            var count=0
             while(events.hasNextEvent()&&count++<20_000){
-                if(!events.getNextEvent(event))break
-                @Suppress("DEPRECATION")
-                if(event.eventType==android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND){
-                    resumed=true;byPackage[event.packageName]?.let{locked.add(it)}
+                if(!events.getNextEvent(event))return null
+                when(event.eventType){
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED->tracker.resume(event.packageName,event.timeStamp)
+                    android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
+                    android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED->tracker.pause(event.packageName,event.timeStamp)
                 }
             }
-            if(events.hasNextEvent()||!resumed)null else locked.toSet()
+            if(events.hasNextEvent())null else tracker.protectedPackages()?.mapNotNull{byPackage[it]}?.toSet()
         }.getOrNull()
     }
     @Suppress("DEPRECATION")

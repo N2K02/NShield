@@ -21,4 +21,14 @@ class DemandForecastTest{
     assertNull(DemandForecast.mobileSharePermille(listOf(RouteApp("a",RoutePreference.DEFAULT,null))))
     assertNull(DemandForecast.mobileSharePermille(emptyList()))
  }
+ @Test fun shortWindowBlendsRelativeDemandAndPreservesHistory(){
+    val ids=setOf(10001,10002)
+    val history=mapOf(10001 to 800000L,10002 to 200000L)
+    assertEquals(mapOf(10001 to 400000L,10002 to 600000L),
+        DemandForecast.withShortWindow(history,mapOf(10002 to 300000L),ids))
+    assertEquals(history,DemandForecast.withShortWindow(history,mapOf(10002 to 100L),ids))
+    assertEquals(history,DemandForecast.withShortWindow(history,null,ids))
+    val extreme=DemandForecast.withShortWindow(mapOf(10001 to Long.MAX_VALUE,10002 to Long.MAX_VALUE),mapOf(10001 to Long.MAX_VALUE),ids)
+    assertTrue(extreme.values.all{it>=0})
+ }
 }

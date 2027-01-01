@@ -72,7 +72,7 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
                 if(ready&&state?.usageGranted!=true){
                     OutlinedButton(enabled=!busy,onClick={
                         runCatching{context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))}
-                    },modifier=Modifier.fillMaxWidth()){Text("Grant optional Usage Access")}
+                    },modifier=Modifier.fillMaxWidth()){Text("Enable adaptive allocation")}
                     Text("Allows demand-aware allocation and automatic adjustments while NShield runs. Without it, the original safe allocation remains active. Optional.",style=MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(enabled=!busy,onClick=onRefresh,modifier=Modifier.fillMaxWidth()){Text("Refresh connection status")}
