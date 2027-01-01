@@ -62,21 +62,16 @@ class MainActivity : ComponentActivity() {
         return complete
     }
     private fun startNative(){
-        if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
-        if(!SystemRouting(this).permitted||!PrivilegeAudit.authorized()){
-            ShieldState.notice.value=PrivilegeAudit.snapshot(this).detail;return
-        }
-        ShieldState.status.value="Starting native routing"
-        try{startForegroundService(Intent(this,NativeRoutingService::class.java).setAction("automatic"))}
-        catch(e:Exception){ShieldState.status.value="Stopped";ShieldState.notice.value="Could not start system accelerator"}
+        if(ShieldRun.set(this,true))ShieldRun.request(this,foreground=true)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LegacyTransportCleanup.start(applicationContext)
+        ShieldRun.init(this)
         LiveUpdater.init(this)
         setContent { N2K02Theme { Screen() } }
     }
-    override fun onResume() { super.onResume(); LiveUpdater.onResume(this) }
+    override fun onResume() { super.onResume(); LiveUpdater.onResume(this); ShieldRun.request(this,foreground=true) }
 
     @OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
     @Composable private fun Screen(){
@@ -89,6 +84,8 @@ class MainActivity : ComponentActivity() {
         var busy by remember{mutableStateOf(false)}
         var pending by remember{mutableStateOf(routing.pending)}
         val scope=rememberCoroutineScope()
+        val desiredEnabled by ShieldRun.enabled.collectAsState()
+        val resumePending by ShieldRun.pending.collectAsState()
         val status by ShieldState.status.collectAsState()
         val active by ShieldState.nativeActive.collectAsState()
         val wifi by ShieldState.wifiReady.collectAsState()
@@ -106,7 +103,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(status,active){pending=routing.pending}
         LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections" else if(page !in setOf("Home","Settings","Shizuku","App connections","Network diagnostics","Updates"))page="Home"}
         LaunchedEffect(Unit){
-            if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
+            if(!ShieldRun.enabled.value&&routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
                 busy=true
                 try{val result=withContext(Dispatchers.IO){routing.restore()};pending=routing.pending;ShieldState.log(result);ShieldState.notice.value=result}
                 finally{busy=false}
@@ -136,7 +133,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        LaunchedEffect(Unit){
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+                while(true){if(ShieldRun.enabled.value)ShieldRun.request(this@MainActivity);delay(15_000)}
+            }
+        }
         fun stop(quit:Boolean=false){
+            ShieldRun.set(this@MainActivity,false)
             if(busy)return
             scope.launch{
                 busy=true
@@ -196,7 +199,7 @@ class MainActivity : ComponentActivity() {
                         else->{
                             val both=wifi&&mobile
                             val rates=TrafficMetrics.combined(wt,mt)
-                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
+                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)){
                                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                         Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
@@ -204,14 +207,15 @@ class MainActivity : ComponentActivity() {
                                         StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
+                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;desiredEnabled->resumePending.ifBlank{"Waiting to resume safely"};else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
-                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
-                                        Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
+                                    Button(onClick={if(desiredEnabled||needsStop)stop()else startNative()},enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                        Icon(if(desiredEnabled||needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
+                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Restoring…" else if(desiredEnabled)"ON • Turn off" else if(pending&&!active)"OFF • Restore" else "OFF • Turn on")
                                     }
+                                    if(desiredEnabled&&!ready)TextButton(onClick={page="Shizuku"}){Text("Complete Shizuku setup")}
                                     Text("Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }

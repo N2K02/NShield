@@ -22,13 +22,20 @@ class NativeRoutingService:Service(){
     private var job:Job?=null
     private var alive=false
     private var ownJournal=false
+    private var admissionToken:Long?=null
     private lateinit var routing:SystemRouting
     private val death=Shizuku.OnBinderDeadListener{handler.post{if(alive){ShieldState.notice.value="Shizuku disconnected; restoring routing";job?.cancel()}}}
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
-        if(intent?.action=="stop"){requestStop();return START_NOT_STICKY}
-        if(intent?.action!="automatic"){stopSelf();return START_NOT_STICKY}
-        if(job!=null)return START_NOT_STICKY
+        ShieldRun.init(this)
+        if(intent?.action=="stop"){ShieldRun.set(this,false);requestStop();return START_NOT_STICKY}
+        if(job!=null)return START_STICKY
+        if(intent!=null&&intent.action!="automatic"||!ShieldRun.enabled.value){stopSelf();return START_NOT_STICKY}
+        val queued=intent?.getLongExtra(ShieldRun.EXTRA_TOKEN,-1L)?.takeIf{it>0}
+        if(intent!=null&&queued==null){stopSelf();return START_NOT_STICKY}
+        val token=ShieldRun.admission.claim(queued,ShieldRun.enabled.value)?:run{stopSelf();return START_NOT_STICKY}
+        admissionToken=token
+        ShieldState.status.value="Starting native routing"
         try{
             routing=SystemRouting(this)
             val manager=getSystemService(NotificationManager::class.java)
@@ -39,8 +46,8 @@ class NativeRoutingService:Service(){
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
                 .setOnlyAlertOnce(true).setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
-            check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
-            check(ShieldState.status.value=="Starting native routing")
+            check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized())
+            check(ShieldRun.enabled.value&&ShieldState.status.value=="Starting native routing")
             check(NativeCore.available&&NativeCore.startPlanningWorker()){ "Rust planning worker unavailable" }
             ShieldState.log("Rust local planning server started")
             alive=true;ShieldState.nativeActive.value=true
@@ -55,9 +62,10 @@ class NativeRoutingService:Service(){
             job=scope.launch(start=CoroutineStart.UNDISPATCHED){session()}
         }catch(e:Exception){
             ShieldState.notice.value="Could not start system acceleration: "+e.javaClass.simpleName
-            ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName);stopSelf()
+            ShieldState.log("System accelerator start failed: "+e.javaClass.simpleName)
+            cleanup();stopSelf();return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
     private fun request(transport:Int){
         val isWifi=transport==NetworkCapabilities.TRANSPORT_WIFI
@@ -103,11 +111,19 @@ class NativeRoutingService:Service(){
     private suspend fun session(){
         var attempts=0
         try{
-            while(currentCoroutineContext().isActive){
+            // Process replacement or sticky restart may leave a durable old owned journal.
+            // Restore only if the existing journal and setting still match. No new route before proof.
+            if(routing.pending){
+                if(!AdaptiveLivePolicy.communicationClear(this))error("Restore pending: active communication protected")
+                val restored=withContext(NonCancellable+Dispatchers.IO){routing.restore()}
+                ShieldState.log(restored)
+                if(routing.pending)error("Restore required before another start")
+            }
+            while(currentCoroutineContext().isActive&&ShieldRun.enabled.value){
                 try{runCycle();break}
                 catch(e:NetworkInterrupted){
                     val restored=restoreOwned()
-                    if(!RecoveryPolicy.mayRetry(true,restored,PrivilegeAudit.authorized()&&routing.permitted,currentCoroutineContext().isActive))throw e
+                    if(!RecoveryPolicy.mayRetry(true,restored,PrivilegeAudit.authorized()&&routing.permitted,currentCoroutineContext().isActive&&ShieldRun.enabled.value)||attempts>=4)throw e
                     ShieldState.status.value="Waiting for network recovery"
                     ShieldState.internetHealth.value="Normal routing restored • reconnecting automatically"
                     ShieldState.allocationStatus.value="Waiting for both links"
@@ -116,7 +132,7 @@ class NativeRoutingService:Service(){
                     ShieldState.linkActivity.value=LinkActivity("Waiting for both links",false)
                     ShieldState.log("Network interrupted; normal routing restored; automatic retry")
                     delay(RecoveryPolicy.delayMs(attempts))
-                    attempts=(attempts+1).coerceAtMost(3)
+                    attempts++
                 }
             }
         }catch(e:CancellationException){throw e}
@@ -163,7 +179,7 @@ class NativeRoutingService:Service(){
             // NonCancellable ensures journal ownership is recorded even when Stop
             // arrives during the settings write. No other UI writer is enabled.
             val result=withContext(NonCancellable+Dispatchers.IO){
-                if(!routing.pending){val result=routing.applyAutomatic(excluded,true,mobileBefore)
+                if(ShieldRun.enabled.value&&!routing.pending){val result=routing.applyAutomatic(excluded,true,mobileBefore)
                     ownJournal=routing.pending;result}
                 else "Existing policy requires restore."
             }
@@ -173,7 +189,7 @@ class NativeRoutingService:Service(){
             // This is diagnostic only: never assume an OEM dump format is supported.
             val mobileId=mobileBefore.toString().toIntOrNull()?:-1
             var expected=routing.expectedPolicy()
-            ShieldState.allocationStatus.value=if(UsageDemand.allowed(this))"Learning application demand" else "Basic allocation • Usage Access optional"
+            ShieldState.allocationStatus.value=if(UsageDemand.allowed(this))"Learning application demand" else "Waiting for foreground evidence"
             ShieldState.status.value="Checking Android routing"
             delay(1000)
             var audit=RoutingAudit.inspect(this,expected,mobileId)
@@ -197,19 +213,13 @@ class NativeRoutingService:Service(){
             var nextIdentityCheck=0L
             var nextSummary=0L
             var nextMemory=SystemClock.elapsedRealtime()+30_000
-            val liveDemand=LiveDemandMeter()
-            var statsAnchor=System.currentTimeMillis()-15*60_000L
-            var nextAllocation=SystemClock.elapsedRealtime()+60_000
-            var nextMove=0L
-            var lastStatsWall=System.currentTimeMillis()
-            var lastStatsElapsed=SystemClock.elapsedRealtime()
-            var statsNetwork=wifiBefore to mobileBefore
+            val allocation=AllocationCycle(wifiBefore,mobileBefore)
             var pairedIntervals=0L
             var observedIntervals=0L
             var lastCpu=android.os.Process.getElapsedCpuTime()
             var lastCpuAt=SystemClock.elapsedRealtime()
             val power=getSystemService(PowerManager::class.java)
-            while(currentCoroutineContext().isActive){
+            while(currentCoroutineContext().isActive&&ShieldRun.enabled.value){
                 val defaultCaps=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
                 if(defaultCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)error("Another VPN became active")
                 val now=SystemClock.elapsedRealtime()
@@ -262,60 +272,9 @@ class NativeRoutingService:Service(){
                         nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else if(currentAudit.result==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
                     }
                 }
-                if(!both||failedChecks>0||failedAudits>0){
-                    liveDemand.reset()
-                    nextAllocation=now+60_000
-                }
-                if(both&&w!=null&&m!=null&&interactive&&now>=nextAllocation&&failedChecks==0&&failedAudits==0&&
-                    audit.result==RoutingAuditResult.CELLULAR&&ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true){
-                    nextAllocation=now+120_000
-                    val wall=System.currentTimeMillis()
-                    if(wall<lastStatsWall||wall-statsAnchor>60*60_000L||now-lastStatsElapsed>180_000L||statsNetwork!=(w.network to m.network)){
-                        statsAnchor=wall-15*60_000L;liveDemand.reset();statsNetwork=w.network to m.network
-                    }
-                    lastStatsWall=wall;lastStatsElapsed=now
-                    if(!UsageDemand.allowed(this)){
-                        liveDemand.reset()
-                        ShieldState.allocationStatus.value="Basic allocation • Usage Access optional"
-                    }else{
-                    val snapshot=withContext(Dispatchers.IO){
-                        val apps=AppCatalog.candidates(this@NativeRoutingService,excluded)
-                        val stats=UsageDemand.snapshot(this@NativeRoutingService,apps.keys,statsAnchor,wall)
-                        apps to stats
-                    }
-                    val demand=liveDemand.sample(snapshot.second,snapshot.first)
-                    ShieldState.allocationStatus.value=when{
-                        snapshot.second==null->"Waiting for Android traffic accounting"
-                        demand==null->"Learning application demand"
-                        now<nextMove->"Allocation cooldown"
-                        else->"Evaluating recent demand"
-                    }
-                    if(demand!=null&&now>=nextMove&&valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network&&defaultWifi()){
-                        val foreground=withContext(Dispatchers.IO){
-                            UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())
-                        }
-                        val outcome=if(foreground==null)LiveResult.UNCHANGED else withContext(NonCancellable+Dispatchers.IO){
-                            routing.rebalance(excluded,w.network,m.network,demand,foreground,snapshot.first)
-                        }
-                        ShieldState.allocationStatus.value=if(foreground==null)"Waiting for foreground evidence" else if(outcome==LiveResult.APPLIED)"Allocation updated" else "Current allocation retained"
-                        if(outcome==LiveResult.UNSAFE)error("Live allocation policy verification failed; restoring original routing")
-                        if(outcome==LiveResult.APPLIED){
-                            nextMove=SystemClock.elapsedRealtime()+300_000
-                            liveDemand.reset()
-                            expected=routing.expectedPolicy()
-                            // Verify Android accepted the updated UID preference.
-                            delay(1000)
-                            var updated=RoutingAudit.inspect(this,expected,m.network.toString().toIntOrNull()?:-1)
-                            if(updated.result.unhealthy){delay(1000);updated=RoutingAudit.inspect(this,expected,m.network.toString().toIntOrNull()?:-1)}
-                            ShieldState.frameworkAudit.value=updated.result;audit=updated
-                            ShieldState.log("System route audit: "+updated.result.label+" "+updated.detail())
-                            if(updated.result!=RoutingAuditResult.CELLULAR)error("Live allocation could not be verified; restoring original routing")
-                            nextAudit=SystemClock.elapsedRealtime()+180_000
-                        }
-                    }
-                    ShieldState.log("Live allocation: "+ShieldState.allocationStatus.value)
-                    }
-                }
+                val allocated=allocation.evaluate(w,m,now,interactive,both,failedChecks==0&&failedAudits==0,
+                    audit.result==RoutingAuditResult.CELLULAR,excluded)
+                if(allocated!=null){expected=allocated.first;audit=allocated.second;nextAudit=SystemClock.elapsedRealtime()+180_000}
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
                 val paired=evidence.sample(if(both)samples.first else null,if(both)samples.second else null)
@@ -327,6 +286,8 @@ class NativeRoutingService:Service(){
                             paired.elapsedMs,paired.wifi.rx,paired.wifi.tx,paired.mobile.rx,paired.mobile.tx)
                     }
                 }
+                allocation.observe(w,m,paired,both&&audit.result==RoutingAuditResult.CELLULAR&&failedChecks==0&&failedAudits==0&&
+                    ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true)
                 ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
                 val previous=ShieldState.linkActivity.value
                 val current=activity.sample(if(both)wt?.totalBytes else null,if(both)mt?.totalBytes else null,SystemClock.elapsedRealtime())
@@ -337,6 +298,7 @@ class NativeRoutingService:Service(){
                     val plan=ShieldState.routePlan.value
                     if(plan!=null)ShieldState.log("System allocation: mobile="+plan.mobile+" default="+plan.defaultRoute+" eligible="+plan.apps.size+" demandPermille="+(DemandForecast.mobileSharePermille(plan.apps)?:-1)+" method="+plan.method)
                     val totals=trafficWindow.take()
+                    allocation.reportObservation()
                     ShieldState.log("System evidence: paired="+pairedIntervals+"/"+observedIntervals+" intervals; observedMs="+totals.durationMs+" screenOn="+interactive+" audit="+audit.result.name+" "+audit.detail())
                     ShieldState.log("System paired traffic: observedMs="+totals.durationMs+" wifi rx="+totals.wifiRx+" tx="+totals.wifiTx+" mobile rx="+totals.mobileRx+" tx="+totals.mobileTx+" bytes")
                     pairedIntervals=0;observedIntervals=0
@@ -354,6 +316,73 @@ class NativeRoutingService:Service(){
             }
         }
     }
+    /** Bounded allocation suspend phase; route journal remains SystemRouting-owned. */
+    private inner class AllocationCycle(initialWifi:Network,initialMobile:Network){
+        private val meter=LiveDemandMeter()
+        private var anchor=System.currentTimeMillis()-15*60_000L
+        private var nextAllocation=SystemClock.elapsedRealtime()+60_000
+        private var nextMove=0L
+        private var lastWall=System.currentTimeMillis()
+        private var lastElapsed=SystemClock.elapsedRealtime()
+        private var networks=initialWifi to initialMobile
+        private var latest:LiveDemand?=null
+        private var observation=TrafficAuditWindow()
+        private var invalidObservation=false
+        private var invalidated=false
+        private fun discard(now:Long){
+            if(!invalidated){meter.reset();invalidated=true}
+            latest=null;observation=TrafficAuditWindow();invalidObservation=false;nextAllocation=now+60_000
+        }
+        suspend fun evaluate(w:Link?,m:Link?,now:Long,interactive:Boolean,both:Boolean,healthy:Boolean,
+                             audited:Boolean,excluded:Set<String>):Pair<Set<Int>,RoutingAuditEvidence>?{
+            if(!both||!healthy||!audited||w==null||m==null){discard(now);return null}
+            if(networks!=(w.network to m.network)){discard(now);networks=w.network to m.network;anchor=System.currentTimeMillis()-15*60_000L;return null}
+            invalidated=false
+            if(!interactive||now<nextAllocation||ShieldState.wifiHealth.value?.reachable!=true||ShieldState.mobileHealth.value?.reachable!=true)return null
+            nextAllocation=now+120_000
+            val wall=System.currentTimeMillis()
+            if(wall<lastWall||wall-anchor>60*60_000L||now-lastElapsed>180_000L){
+                anchor=wall-15*60_000L;meter.reset();latest=null;observation=TrafficAuditWindow();invalidObservation=false}
+            lastWall=wall;lastElapsed=now
+            if(!UsageDemand.allowed(this@NativeRoutingService)){meter.reset();latest=null;ShieldState.allocationStatus.value="Usage Access needed for safe allocation";return null}
+            val snapshot=withContext(Dispatchers.IO){val apps=AppCatalog.candidates(this@NativeRoutingService,excluded)
+                apps to UsageDemand.snapshot(this@NativeRoutingService,apps.keys,anchor,wall)}
+            val at=SystemClock.elapsedRealtime()
+            if(valid(wifi)?.network!=w.network||valid(mobile)?.network!=m.network||!defaultWifi()){discard(at);return null}
+            val demand=withContext(Dispatchers.IO){meter.sample(snapshot.second,snapshot.first,at)}
+            latest=demand;observation=TrafficAuditWindow();invalidObservation=false
+            ShieldState.allocationStatus.value=if(demand==null)meter.status else if(at<nextMove)"Allocation cooldown" else meter.status
+            if(demand==null||at<nextMove)return null
+            val foreground=withContext(Dispatchers.IO){UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())}
+            if(foreground==null){ShieldState.allocationStatus.value="Waiting for foreground evidence";return null}
+            if(valid(wifi)?.network!=w.network||valid(mobile)?.network!=m.network||!defaultWifi()){discard(SystemClock.elapsedRealtime());return null}
+            val outcome=withContext(NonCancellable+Dispatchers.IO){if(ShieldRun.enabled.value)routing.rebalance(excluded,w.network,m.network,demand,foreground,snapshot.first,nextMove) else LiveResult.UNCHANGED}
+            if(outcome==LiveResult.UNSAFE)error("Live allocation policy verification failed; restoring original routing")
+            if(outcome!=LiveResult.APPLIED){ShieldState.log("Live allocation: "+ShieldState.allocationStatus.value);return null}
+            ShieldState.allocationStatus.value="Allocation updated";nextMove=SystemClock.elapsedRealtime()+300_000
+            meter.reset();latest=null;observation=TrafficAuditWindow();invalidObservation=false
+            val expected=routing.expectedPolicy()
+            delay(1000);var updated=RoutingAudit.inspect(this@NativeRoutingService,expected,m.network.toString().toIntOrNull()?:-1)
+            if(updated.result.unhealthy){delay(1000);updated=RoutingAudit.inspect(this@NativeRoutingService,expected,m.network.toString().toIntOrNull()?:-1)}
+            ShieldState.frameworkAudit.value=updated.result;ShieldState.log("System route audit: "+updated.result.label+" "+updated.detail())
+            if(updated.result!=RoutingAuditResult.CELLULAR)error("Live allocation could not be verified; restoring original routing")
+            return expected to updated
+        }
+        fun observe(w:Link?,m:Link?,paired:PairedTraffic?,verified:Boolean){
+            if(latest==null)return
+            if(!verified||w==null||m==null||networks!=(w.network to m.network)||paired==null){invalidObservation=true;return}
+            observation.record(paired)
+        }
+        suspend fun reportObservation(){
+            val totals=observation.take();val demand=latest?:return
+            val verified=!invalidObservation&&totals.durationMs in 15_000..40_000
+            invalidObservation=false
+            val now=SystemClock.elapsedRealtime()
+            val result=withContext(Dispatchers.IO){try{NativeCore.observeDemandBalance(demand.epoch,now,routing.expectedPolicy().toIntArray(),
+                longArrayOf(totals.wifiRx,totals.wifiTx,totals.mobileRx,totals.mobileTx),verified)}catch(_:LinkageError){0}}
+            if(result==2)ShieldState.log("Observed link traffic differs from directional forecast across three verified windows; no forced split or capacity penalty")
+        }
+    }
     private fun cleanup(){
         alive=false
         if(NativeCore.available)NativeCore.stopPlanningWorker()
@@ -367,6 +396,8 @@ class NativeRoutingService:Service(){
         ShieldState.allocationStatus.value="Not started"
         ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
         ShieldState.status.value="Stopped"
+        admissionToken?.let{ShieldRun.admission.finish(it)};admissionToken=null
+        ShieldRun.stopped(this,::routing.isInitialized&& !routing.pending)
         ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }

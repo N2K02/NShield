@@ -28,6 +28,6 @@ internal data class PrivilegeState(val connection:ShellConnection,val writeGrant
         SetupAction.AUTHORIZE->"Allow NShield to connect to Shizuku."
         SetupAction.GRANT->"Grant access to save and restore system network preferences."
         SetupAction.GRANT_UNAVAILABLE->"The connected shell cannot grant this permission."
-        SetupAction.READY->"All required permissions are granted. No further action needed."
+        SetupAction.READY->if(usageGranted)"All required permissions are granted. No further action needed." else "Usage Access is needed to protect foreground apps before new routing changes."
     }
 }

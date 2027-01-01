@@ -129,13 +129,13 @@ jobs:
           fi
           echo "Version: $ver (previous: ${last:-none})"
 
-          # Release notes = commit titles since the previous release (or the last old-style build).
+          # Curated net changes, selected per release channel.
           prev=""
           if [ -n "$last" ] && git rev-parse -q --verify "refs/tags/$last" >/dev/null; then prev="$last"; fi
           [ -n "$prev" ] || prev=$(git tag -l 'build-*' | sort -V | tail -1 || true)
-          if [ -n "$prev" ]; then range="$prev..HEAD"; else range="HEAD"; fi
-          changes=$(git log --no-merges --pretty='- %s' $range | head -40)
-          [ -n "$changes" ] || changes="- Rebuild, no code changes"
+          channel=Stable
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then channel=Experimental; fi
+          changes=$(python3 .github/scripts/release_notes.py RELEASE_NOTES.md "$channel")
           {
             echo "## $APP $ver"
             echo "Version code: $VERSION_CODE"
@@ -176,7 +176,7 @@ jobs:
           echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           set -o pipefail
-          gradle --no-daemon testDebugUnitTest lintDebug assemble$BUILD_VARIANT assembleRelease -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
+          gradle --no-daemon testDebugUnitTest lintDebug assemble$BUILD_VARIANT assembleRelease :nativeprobe:assembleDebug -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
             # One annotation with the full error text (GitHub caps annotations per step at 10).
             msg=$(grep -E '^e: |error:|What went wrong|Dependency .* requires|compileSdk|Android Gradle plugin' -A3 build.log | head -80 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
             echo "::error title=Build failed::$msg"
@@ -210,6 +210,12 @@ jobs:
             --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
             --lineage "$K/lineage" --rotation-min-sdk-version 28 \
             --out "${APK_NAME:-$APP-$VERSION}.apk" $APK_INPUT
+          # Sign fixture with the same existing signing lineage, never publish it.
+          "$BT/apksigner" sign \
+            --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
+            --lineage "$K/lineage" --rotation-min-sdk-version 28 \
+            --out "$RUNNER_TEMP/nshield-native-probe.apk" nativeprobe/build/outputs/apk/debug/nativeprobe-debug.apk
           rm -rf "$K"
           "$BT/zipalign" -c -P 16 4 "${APK_NAME:-$APP-$VERSION}.apk"
           "$BT/apksigner" verify --print-certs "${APK_NAME:-$APP-$VERSION}.apk" | grep -E "Signer.*(DN|SHA-256 digest)"
@@ -221,6 +227,17 @@ jobs:
           BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
           "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/nshield-badging.txt"
           python3 .github/scripts/verify-apk.py "$APK" "$RUNNER_TEMP/nshield-badging.txt" "$VERSION$VERSION_SUFFIX" "$VERSION_CODE"
+      - name: Enable hardware acceleration for signed emulator
+        run: sudo chmod 666 /dev/kvm
+      - name: Verify actual signed APK native and persistent lifecycle
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 .github/scripts/signed-smoke.py "${APK_NAME:-$APP-$VERSION}.apk" "$RUNNER_TEMP/nshield-native-probe.apk"
+
       - name: Upload APK (workflow artifact)
         uses: actions/upload-artifact@v7
         with:

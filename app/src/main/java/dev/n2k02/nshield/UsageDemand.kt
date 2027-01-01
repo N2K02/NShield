@@ -67,11 +67,11 @@ internal object UsageDemand {
                     val bucket=NetworkStats.Bucket()
                     var count=0
                     while(stats.hasNextBucket()&&count++<100_000){
-                        if(!stats.getNextBucket(bucket))break
+                        if(!stats.getNextBucket(bucket))return null
                         if(bucket.uid !in eligible)continue
                         val rx=down[bucket.uid]?:0L;val tx=up[bucket.uid]?:0L
-                        down[bucket.uid]=rx+bucket.rxBytes.coerceIn(0,Long.MAX_VALUE-rx)
-                        up[bucket.uid]=tx+bucket.txBytes.coerceIn(0,Long.MAX_VALUE-tx)
+                        if(bucket.rxBytes !in 0..(Long.MAX_VALUE-rx)||bucket.txBytes !in 0..(Long.MAX_VALUE-tx))return null
+                        down[bucket.uid]=rx+bucket.rxBytes;up[bucket.uid]=tx+bucket.txBytes
                     }
                     if(stats.hasNextBucket())return null
                 }finally{stats.close()}

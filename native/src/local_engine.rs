@@ -38,6 +38,10 @@ impl Evidence {
             }
         }
     }
+    fn measured(&self,handle:i64,now:i64)->[u32;2]{
+        if handle==0||handle!=self.handle||now<self.last{return [0;2]}
+        let mut out=[0;2];for i in 0..2{if self.floor[i]>0&&now>=self.learned_at[i]&&now-self.learned_at[i]<=180_000{out[i]=self.floor[i];}}out
+    }
     fn weights(&self,handle:i64,now:i64,base:[u32;2])->[u32;2]{
         let mut out=base;
         if handle==0||handle!=self.handle||now<self.last{return out;}
@@ -57,6 +61,10 @@ impl History{
         if handles[0]==handles[1]||handles.contains(&0){return;}
         self.wifi.observe(handles[0],now,elapsed,[bytes[0],bytes[1]]);
         self.mobile.observe(handles[1],now,elapsed,[bytes[2],bytes[3]]);
+    }
+    fn measured(&self,handles:[i64;2],now:i64)->[u32;4]{
+        if handles[0]==handles[1]||handles.contains(&0){return [0;4]}
+        let w=self.wifi.measured(handles[0],now);let m=self.mobile.measured(handles[1],now);[w[0],w[1],m[0],m[1]]
     }
     fn weights(&self,handles:[i64;2],now:i64,base:[u32;4])->[u32;4]{
         if handles[0]==handles[1]||handles.contains(&0){return base;}
@@ -85,6 +93,7 @@ enum Request{
     Observe([i64;2],i64,i64,[i64;4]),
     Weights([i64;2],i64,[u32;4],SyncSender<[u32;4]>),
     Plan(Plan,SyncSender<Vec<i32>>),
+    Measured([i64;2],i64,SyncSender<[u32;4]>),
 }
 struct Worker{tx:SyncSender<Request>,join:JoinHandle<History>}
 static WORKER:Mutex<Option<Worker>>=Mutex::new(None);
@@ -98,6 +107,7 @@ fn launch(history:History)->std::io::Result<Worker>{
                 Request::Observe(handles,now,elapsed,bytes)=>h.observe(handles,now,elapsed,bytes),
                 Request::Weights(handles,now,base,reply)=>{let _=reply.send(h.weights(handles,now,base));}
                 Request::Plan(plan,reply)=>{let _=reply.send(plan.run());}
+                Request::Measured(handles,now,reply)=>{let _=reply.send(h.measured(handles,now));}
             }
         }
         h
@@ -141,6 +151,9 @@ pub fn plan(plan:Plan)->Option<Vec<i32>>{
     rx.recv_timeout(Duration::from_secs(3)).ok()
 }
 
+pub fn measured(handles:[i64;2],now:i64)->[u32;4]{
+    let(tx,rx)=mpsc::sync_channel(1);if !submit(Request::Measured(handles,now,tx)){return [0;4]}rx.recv_timeout(Duration::from_millis(500)).unwrap_or([0;4])
+}
 #[cfg(test)]
 mod tests{
     use super::*;

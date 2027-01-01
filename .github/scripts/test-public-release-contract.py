@@ -7,6 +7,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class PublicReleaseContract(unittest.TestCase):
+    def test_curated_release_notes(self):
+        import release_notes
+        raw=(ROOT/"RELEASE_NOTES.md").read_bytes()
+        self.assertNotEqual(release_notes.validate(raw,"Stable"),release_notes.validate(raw,"Experimental"))
+        with self.assertRaises(ValueError):release_notes.validate(raw.replace(b"## Stable",b"## Experimental"),"Experimental")
+        self.assertNotIn("git log",(ROOT/".github/workflows/build.yml").read_text())
+
     def test_token_free_source(self):
         for p in (ROOT / '.github/workflows').glob('*.yml'):
             source = p.read_text()

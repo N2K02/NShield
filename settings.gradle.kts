@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NShield"
 include(":app")
+
+include(":nativeprobe")

@@ -134,6 +134,10 @@ class SystemRouting(private val context:Context) {
             val before=read()
             val existing=UidPreference.parse(before)?:return@synchronized "Existing policy could not be safely parsed."
             val fixed=existing.intersect(byUid.keys)
+            val initialForeground=UsageDemand.recentlyForeground(context,byUid,System.currentTimeMillis())
+            val protectedDefault=initialForeground?.minus(fixed)?:byUid.keys
+            val mayWrite=initialForeground!=null&&defaultBefore!=null&&mobileNetwork!=null&&AdaptiveLivePolicy.permitted(context,defaultBefore,mobileNetwork)
+            val planningUids=if(mayWrite)byUid.keys-protectedDefault else emptySet()
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val directions=UsageDemand.read(context,byUid.keys)
             val demand=directions?.totals()
@@ -148,29 +152,36 @@ class SystemRouting(private val context:Context) {
                 ?.takeIf{it.size==4&&it[0]>0&&it[2]>0&&it.all{v->v>=0}}?:baseWeights
             val wifiWeight=weights[0];val wifiUp=weights[1];val mobileWeight=weights[2];val mobileUp=weights[3]
             ShieldState.log("Rust local policy: down="+wifiWeight+"/"+mobileWeight+" up="+wifiUp+"/"+mobileUp+" learned="+(!weights.contentEquals(baseWeights))+" history="+(demand!=null))
-            val uidList=byUid.keys.toIntArray()
+            val uidList=planningUids.toIntArray()
+            val planningFixed=fixed.intersect(planningUids).toIntArray()
             val directional=directions!=null&&wifiUp>0&&mobileUp>0
             val resultIds=when{
+                uidList.size<2->intArrayOf()
                 directional->NativeCore.distributeDirectional(uidList,uidList.map{directions!!.download[it]?:0L}.toLongArray(),
-                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,wifiUp,mobileWeight,mobileUp)
-                demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,mobileWeight)
-                else->NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,mobileWeight)
+                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),planningFixed,wifiWeight,wifiUp,mobileWeight,mobileUp)
+                demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),planningFixed,wifiWeight,mobileWeight)
+                else->NativeCore.distribute(uidList,planningFixed,wifiWeight,mobileWeight)
             }
             ShieldState.log("Allocation model: "+(if(directional)"directional" else "aggregate")+" upload estimates="+wifiUp+"/"+mobileUp)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
             if(ids.isEmpty()){
-                if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized "No safe dual-network split."
+                if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized when{
+                    !AdaptiveLivePolicy.communicationClear(context)->"Active communication protected; start again after it ends."
+                    initialForeground==null->"Foreground evidence unavailable; allow Usage Access before changing routing."
+                    !mayWrite->"Device policy protects normal routing."
+                    else->"No safe dual-network split."
+                }
                 if(read()!=before)return@synchronized "System preference changed externally; retry."
                 if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",true).putBoolean("absent",false).putString("before",before).putString("applied",before).commit())return@synchronized "Could not save session journal."
                 if(read()!=before){clear();return@synchronized "System preference changed externally; retry."}
                 ShieldState.routePlan.value=RoutePlan(fixed.size,byUid.size-fixed.size,"Existing Android preferences",true,RouteAssignments.build(byUid,emptySet(),fixed,demand))
                 return@synchronized "Existing two-link preferences retained; no routing write required."
             }
-            if(ids.any{it !in byUid||it in fixed}||fixed.size+ids.size>=byUid.size)return@synchronized "Planner did not produce a safe two-link split."
+            if(ids.any{it !in byUid||it in fixed||it in protectedDefault}||fixed.size+ids.size>=byUid.size)return@synchronized "Planner did not produce a safe two-link split."
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
             if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
-            val result=apply(selected,excluded,managed,before,defaultBefore,ids)
+            val result=apply(selected,excluded,managed,before,defaultBefore,ids,byUid)
             if(pending&&journalMatches()){
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(directional)"Directional demand" else if(demand!=null)"Short + recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand),byUid.filterKeys{it in ids})
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size)+" demandPermille="+(DemandForecast.mobileSharePermille(ShieldState.routePlan.value?.apps.orEmpty())?:-1))
@@ -179,7 +190,7 @@ class SystemRouting(private val context:Context) {
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean,expectedBefore:String?,expectedDefault:android.net.Network?,expectedIds:Set<Int>):String = synchronized(policyLock) {
+    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean,expectedBefore:String?,expectedDefault:android.net.Network?,expectedIds:Set<Int>,sampledApps:Map<Int,String>):String = synchronized(policyLock) {
         if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
         if(pending)return@synchronized "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before applying."
@@ -194,9 +205,12 @@ class SystemRouting(private val context:Context) {
             if(UidPreference.parse(before)==UidPreference.parse(next))return@synchronized "These apps already prefer mobile data. No change made."
             // Journal before mutation, including whether setting was absent.
             if(next.length>16384)return@synchronized "Routing preference too large."
+            val foreground=UsageDemand.recentlyForeground(context,sampledApps,System.currentTimeMillis())
+            if(!ShieldRun.enabled.value||foreground==null||ids.any{it in foreground}||!AdaptiveLivePolicy.communicationClear(context))return@synchronized "Active or unknown foreground protected; no write made."
             if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",false).putBoolean("absent",before==null)
                 .putString("before",before?:"").putString("applied",next).commit())return@synchronized "Could not save rollback journal."
             if(read()!=before||context.getSystemService(ConnectivityManager::class.java).activeNetwork!=expectedDefault||selectionUids(filtered)!=expectedIds){clear();return@synchronized "Network, app identity or preference changed; no write made."}
+            if(!ShieldRun.enabled.value||!AdaptiveLivePolicy.communicationClear(context)){clear();return@synchronized "Active communication protected; no write made."}
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return@synchronized "Write or verification failed. Use Restore to resolve the saved journal."
             }
@@ -208,7 +222,7 @@ class SystemRouting(private val context:Context) {
      * journal. Persist both possible values BEFORE the write, so process
      * death between the write and journal finalization is recoverable. */
     internal fun rebalance(excluded:Set<String>,wifi:android.net.Network,mobile:android.net.Network,
-                           demand:LiveDemand,foreground:Set<Int>,sampledApps:Map<Int,String>):LiveResult=synchronized(policyLock){
+                           demand:LiveDemand,foreground:Set<Int>,sampledApps:Map<Int,String>,nextMove:Long):LiveResult=synchronized(policyLock){
         if(!pending||!permitted||!PrivilegeAudit.authorized()||!journalMatches()||!ownedAppsStillValid())return@synchronized LiveResult.UNSAFE
         if(prefs.getBoolean("readOnly",false))return@synchronized LiveResult.UNCHANGED
         val plan=ShieldState.routePlan.value?:return@synchronized LiveResult.UNSAFE
@@ -232,16 +246,20 @@ class SystemRouting(private val context:Context) {
         if(byUid.values.toSet()!=known)return@synchronized LiveResult.UNCHANGED
         val ids=byUid.keys.sorted()
         val locked=(fixed+foreground+demand.busy).intersect(byUid.keys)
-        val calibrated=ParallelLinkProbe.recent(wifi,mobile)?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
-        val estimate=calibrated?.let{AdaptiveCapacity.Estimate(it[0],it[1])}
-            ?:AdaptiveCapacity.estimate(wc.linkDownstreamBandwidthKbps,mc.linkDownstreamBandwidthKbps,null,null)
-        val weights=NativeCore.localWeights(wifi.networkHandle,mobile.networkHandle,android.os.SystemClock.elapsedRealtime(),
-            estimate.wifi,wc.linkUpstreamBandwidthKbps,estimate.mobile,mc.linkUpstreamBandwidthKbps)
-            ?.takeIf{it.size==4&&it.all{v->v>0}}?:return@synchronized LiveResult.UNCHANGED
-        val move=NativeCore.liveMove(ids.toIntArray(),ids.map{demand.predicted.download[it]?:0L}.toLongArray(),
-            ids.map{demand.predicted.upload[it]?:0L}.toLongArray(),current.intersect(byUid.keys).toIntArray(),locked.toIntArray(),
-            weights[0],weights[1],weights[2],weights[3])
+        val now=android.os.SystemClock.elapsedRealtime()
+        val allowed=AdaptiveLivePolicy.permitted(context,wifi,mobile)
+        if(!allowed){ShieldState.allocationStatus.value=AllocationReasons.label(6);return@synchronized LiveResult.UNCHANGED}
+        val links=AdaptiveLivePolicy.evidence(wifi,mobile,demand.epoch,now)
+            ?:run{ShieldState.allocationStatus.value=AllocationReasons.label(4);return@synchronized LiveResult.UNCHANGED}
+        // No verified per-UID workload classification from Android; unknown stays conservative.
+        val result=try{NativeCore.recommendDemand(demand.epoch,demand.observedAt,now,nextMove,
+            current.intersect(byUid.keys).toIntArray(),fixed.intersect(byUid.keys).toIntArray(),
+            foreground.intersect(byUid.keys).toIntArray(),IntArray(ids.size),links,allowed)}catch(_:LinkageError){null}
+        if(result==null||result.size!=2||result[1] !in 1..9){ShieldState.allocationStatus.value=AllocationReasons.label(0);return@synchronized LiveResult.UNCHANGED}
+        ShieldState.allocationStatus.value=AllocationReasons.label(result[1])
+        val move=result[0]
         if(move==0)return@synchronized LiveResult.UNCHANGED
+        if(result[1] !in 8..9)return@synchronized LiveResult.UNSAFE
         val uid=kotlin.math.abs(move);val pkg=byUid[uid]?:return@synchronized LiveResult.UNSAFE
         if(uid in locked||uid !in 10000..19999||selectionUids(setOf(pkg))!=setOf(uid))return@synchronized LiveResult.UNSAFE
         val nextOwned=if(move>0&&uid !in current)owned+uid else if(move<0&&uid in owned)owned-uid else return@synchronized LiveResult.UNSAFE
@@ -254,12 +272,20 @@ class SystemRouting(private val context:Context) {
         if(!UidPreference.canRestore(before,applied)||cm.activeNetwork!=wifi||!PrivilegeAudit.authorized()||
             healthy(wifi,NetworkCapabilities.TRANSPORT_WIFI)==null||healthy(mobile,NetworkCapabilities.TRANSPORT_CELLULAR)==null||
             !ownedAppsStillValid()||selectionUids(setOf(pkg))!=setOf(uid))return@synchronized LiveResult.UNSAFE
+        val latestForeground=UsageDemand.recentlyForeground(context,byUid,System.currentTimeMillis())
+        if(latestForeground==null||uid in latestForeground||!AdaptiveLivePolicy.permitted(context,wifi,mobile)){
+            ShieldState.allocationStatus.value=AllocationReasons.label(2);return@synchronized LiveResult.UNCHANGED
+        }
         // On failure keep both old/new journal values; restore() refuses
         // unrelated external changes and accepts either owned policy.
         if(!prefs.edit().putString("transitionFrom",applied).putString("applied",next).commit())return@synchronized LiveResult.UNSAFE
         if(read()!=before||cm.activeNetwork!=wifi||!PrivilegeAudit.authorized()||selectionUids(setOf(pkg))!=setOf(uid)){
             // If another writer changed the policy, leave the journal intact.
             return@synchronized LiveResult.UNSAFE
+        }
+        if(!AdaptiveLivePolicy.permitted(context,wifi,mobile)){
+            if(!prefs.edit().putString("applied",applied).remove("transitionFrom").commit())return@synchronized LiveResult.UNSAFE
+            ShieldState.allocationStatus.value=AllocationReasons.label(6);return@synchronized LiveResult.UNCHANGED
         }
         if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next)return@synchronized LiveResult.UNSAFE
         if(!prefs.edit().remove("transitionFrom").commit())return@synchronized LiveResult.UNSAFE

@@ -22,7 +22,7 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
     val connected=state?.serverOnline==true
     val authorized=state?.shellAuthorized==true
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Card(shape=RoundedCornerShape(28.dp),colors=CardDefaults.cardColors(containerColor=if(ready)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)){
+        Card(shape=RoundedCornerShape(28.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHigh)){
             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     Icon(Icons.Rounded.SettingsInputAntenna,null,modifier=Modifier.size(30.dp),tint=MaterialTheme.colorScheme.primary)
@@ -46,7 +46,7 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
                 HorizontalDivider()
                 ShizukuDiagnosticRow("Network permission",if(state==null)"CHECKING" else if(state.writeGranted)"GRANTED" else "REQUIRED",state?.writeGranted==true)
                 HorizontalDivider()
-                ShizukuDiagnosticRow("Usage access",if(state?.usageGranted==true)"GRANTED" else "OPTIONAL",state?.usageGranted==true)
+                ShizukuDiagnosticRow("Usage access",if(state?.usageGranted==true)"GRANTED" else "NEEDED FOR SAFE CHANGES",state?.usageGranted==true)
             }
         }
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
