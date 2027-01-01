@@ -49,3 +49,5 @@ Settings > Relay server starts a first-party Rust mutual-TLS server on this phon
 
 ### Experimental internet bonding and QR pairing
 The embedded server now offers authenticated IPv4 TCP/UDP egress through a bounded Rust smoltcp stack. On the client, scan the relay QR (or import a file) and explicitly approve internet bonding once; subsequent Home Start selects it automatically. Both TLS lanes must negotiate `nshield-ipv4/1` before a default route is installed. Private/reserved destinations and IPv6 are intentionally unsupported. This is relay-side split TCP, not client-side TCP Boost, and uses TLS/TCP rather than Multipath QUIC. No speed or seamless migration claim. See [embedded relay](docs/embedded-relay.md).
+
+The separate [`quic-lab`](quic-lab/) Rust crate exercises actual Noq Multipath QUIC negotiation, a second validated path on one connection, path switching within one stream, and an opaque TCP byte-stream bridge. It is a host-only integration test and is not used by the APK yet. AndroidKeyStore signing and two physical UDP sockets are the remaining integration gates.

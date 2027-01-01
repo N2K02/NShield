@@ -53,3 +53,15 @@ jobs:
           set -euo pipefail
           gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
           test -s app/build/outputs/apk/debug/app-debug.apk
+
+  quic-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate authenticated Multipath QUIC and TCP stream bridge
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          cargo +1.91.1 test --manifest-path quic-lab/Cargo.toml
