@@ -14,6 +14,15 @@ class PublicReleaseContract(unittest.TestCase):
         with self.assertRaises(ValueError):release_notes.validate(raw.replace(b"## Stable",b"## Experimental"),"Experimental")
         self.assertNotIn("git log",(ROOT/".github/workflows/build.yml").read_text())
 
+    def test_optional_notification_lint_exception_is_exact(self):
+        import xml.etree.ElementTree as ET
+        entries = ET.parse(ROOT/"app/lint-baseline.xml").getroot().findall("issue")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].get("id"), "NotificationPermission")
+        self.assertIn("(usage from dev.n2k02.updater.AutoUpdateNotification)", entries[0].get("message"))
+        self.assertEqual(entries[0].find("location").get("file"), "src/main/AndroidManifest.xml")
+        self.assertNotIn('tools:ignore="NotificationPermission"', (ROOT/"app/src/main/AndroidManifest.xml").read_text())
+
     def test_token_free_source(self):
         for p in (ROOT / '.github/workflows').glob('*.yml'):
             source = p.read_text()

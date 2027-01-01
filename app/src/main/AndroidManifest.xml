@@ -1,3 +1,7 @@
+<!-- The pinned updater's AutoUpdateNotification checks POST_NOTIFICATIONS at
+     runtime on API 33+, and returns before notify() when it is absent. This app
+     intentionally removes the optional permission; the in-app notice remains.
+     Lint sees dependent bytecode but cannot prove the guarded no-op branch. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Network management requires the complete primary-user installed-app inventory,

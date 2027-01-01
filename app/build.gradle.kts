@@ -17,6 +17,7 @@ android {
         versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10
     }
     buildFeatures { compose = true; buildConfig = true }
+    lint { baseline = file("lint-baseline.xml") }
     buildTypes {
         getByName("release") {
             isMinifyEnabled = true
