@@ -23,7 +23,7 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertEqual(entries[0].find("location").get("file"), "src/main/AndroidManifest.xml")
         self.assertNotIn('tools:ignore="NotificationPermission"', (ROOT/"app/src/main/AndroidManifest.xml").read_text())
 
-    def test_wifi_only_and_parallelism_scope(self):
+    def test_single_link_and_parallelism_scope(self):
         source=ROOT/"app/src/main/java/dev/n2k02/nshield"
         mode=(source/"CellularAvailability.kt").read_text()
         passive=(source/"WifiOnlyDiagnostics.kt").read_text()
@@ -34,7 +34,15 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertNotIn("READ_PHONE_STATE",(ROOT/"app/src/main/AndroidManifest.xml").read_text())
         self.assertNotIn(".requestNetwork(",mode+passive)
         self.assertNotIn(".openConnection(",passive)
-        self.assertIn("cellularStartPath(mode,existing.pending)",run)
+        self.assertIn("cellularStartPath(mode,existing.pending,single)",run)
+        self.assertIn("cellularStartPath(mode,routing.pending,ShieldState.singleLink.value)",service)
+        self.assertIn("singleLink!=SingleLink.NONE->if(ownedJournalPending)CellularStartPath.RESTORE_ONLY else CellularStartPath.PASSIVE",mode)
+        self.assertIn("CellularAvailability.singleLink(context)==link",probe)
+        self.assertIn("cm.activeNetwork==w&&valid(caps,transport)",probe)
+        self.assertIn("runSingle(context,SingleLink.MOBILE)",probe)
+        self.assertIn("runSingle(context,SingleLink.WIFI)",probe)
+        self.assertIn("link==SingleLink.MOBILE||caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true",probe)
+        self.assertIn("AdaptiveLivePolicy.communicationClear(context)",probe)
         self.assertIn("transport==NetworkCapabilities.TRANSPORT_CELLULAR&&!CellularAvailability.refresh(this).dualEligible",service)
         self.assertIn("NET_CAPABILITY_NOT_METERED",probe)
         self.assertIn("ShieldRun.admission.reserve",probe)
