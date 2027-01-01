@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(page,refresh){
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
                 permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
-                if(page=="Shizuku")while(true){
+                if(page=="Shizuku"||page=="Network diagnostics")while(true){
                     delay(3000);permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
                 }
             }
@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
                 Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
@@ -174,9 +174,11 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup{
                                 SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} selected",{query="";page="Excluded apps"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
+                                SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
                         }
+                        "Network diagnostics"->NetworkDiagnosticsPage(permission,busy)
                         "Shizuku"->{
                             ShizukuSettingsPage(permission,busy,
                                 onRefresh={refresh++},

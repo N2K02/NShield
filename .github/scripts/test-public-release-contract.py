@@ -85,6 +85,20 @@ class PublicReleaseContract(unittest.TestCase):
         for p in src.rglob('*.kt'):
             self.assertNotIn('POST_NOTIFICATIONS', p.read_text(), str(p))
 
+    def test_network_diagnostics_separate_from_shizuku(self):
+        src = ROOT / 'app/src/main/java/dev/n2k02/nshield'
+        shizuku = (src / 'ShizukuSettingsPage.kt').read_text()
+        diagnostics = (src / 'NetworkDiagnosticsPage.kt').read_text()
+        navigation = (src / 'MainActivity.kt').read_text()
+        for title in ('Native network capabilities', 'Parallel link calibration'):
+            self.assertNotIn(title, shizuku)
+            self.assertIn(title, diagnostics)
+        self.assertNotIn('ParallelLinkProbe.run', shizuku)
+        self.assertIn('ParallelLinkProbe.run', diagnostics)
+        self.assertIn('page="Network diagnostics"', navigation)
+        self.assertIn('"Network diagnostics"->NetworkDiagnosticsPage(permission,busy)', navigation)
+        self.assertIn('if(page=="Settings")"Home" else "Settings"', navigation)
+
     def test_signed_release_completes_and_verifies_asset(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('cancel-in-progress: false', build)
