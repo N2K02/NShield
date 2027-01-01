@@ -115,6 +115,10 @@ class NativeRoutingService:Service(){
             ShieldState.wifiHealth.value=healthy.first;ShieldState.mobileHealth.value=healthy.second
             check(healthy.first.reachable&&healthy.second.reachable&&defaultWifi()&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
             ShieldState.internetHealth.value="Both physical links reachable"
+            val nativeBinding=withContext(Dispatchers.IO){
+                NativeCore.probeSocketBinding(wifiBefore.networkHandle) to NativeCore.probeSocketBinding(mobileBefore.networkHandle)
+            }
+            ShieldState.log("Rust native UDP socket binding: Wi-Fi="+nativeBinding.first+" mobile="+nativeBinding.second+" (0=accepted; no traffic sent; not bonding proof)")
             val prefs=getSharedPreferences("shield",Context.MODE_PRIVATE)
             val excluded=prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?.toSet()?:Exclusions.DEFAULT
             // NonCancellable ensures journal ownership is recorded even when Stop

@@ -104,3 +104,44 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_localWeights(env:JNIEnv
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
 }
+
+
+// Non-invasive native socket-binding capability probe. No destination is
+// contacted and no process-wide or per-UID routing state is changed.
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+extern "C" {
+    fn android_setsocknetwork(network: u64, fd: i32) -> i32;
+}
+fn socket_binding_probe(network: i64) -> i32 {
+    if network == 0 { return -2; }
+    #[cfg(target_os = "android")]
+    {
+        use std::{net::UdpSocket, os::fd::AsRawFd};
+        let socket = match UdpSocket::bind("0.0.0.0:0") {
+            Ok(socket) => socket,
+            Err(e) => return e.raw_os_error().unwrap_or(-3),
+        };
+        // SAFETY: socket is valid and unconnected, remains owned here, and the
+        // signed Java Network handle is converted to its native u64 bit pattern.
+        if unsafe { android_setsocknetwork(network as u64, socket.as_raw_fd()) } == 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(-3)
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    { -1 }
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_probeSocketBinding(_: JNIEnv, _: JClass, network: i64) -> i32 {
+    socket_binding_probe(network)
+}
+#[cfg(test)]
+mod binding_tests {
+    #[test]
+    fn rejects_unspecified_network() { assert_eq!(super::socket_binding_probe(0), -2); }
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn host_does_not_claim_android_binding() { assert_eq!(super::socket_binding_probe(1), -1); }
+}
