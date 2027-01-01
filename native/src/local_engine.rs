@@ -28,8 +28,13 @@ impl Evidence {
             self.count[i]+=1;
             if self.count[i]==3{
                 let fresh=now-self.learned_at[i]<=TTL;
-                self.floor[i]=if fresh{self.floor[i].max(self.candidate[i])}else{self.candidate[i]};
-                self.learned_at[i]=now;self.count[i]=0;
+                // A weaker observation cannot keep a previous peak alive.
+                // Once the peak expires, the new sustained lower bound may replace it.
+                if !fresh || self.candidate[i]>=self.floor[i] {
+                    self.floor[i]=self.candidate[i];
+                    self.learned_at[i]=now;
+                }
+                self.count[i]=0;
             }
         }
     }
@@ -148,6 +153,15 @@ mod tests{
         assert_eq!(h.weights([1,2],4000,base),[16000,3000,8000,2000]);
         assert_eq!(h.weights([3,4],4000,base),base);
         assert_eq!(h.weights([1,2],303001,base),base);
+    }
+    #[test]fn slow_traffic_does_not_refresh_stale_peak(){
+        let mut h=History::default();let base=[1000;4];
+        for now in [1000,2000,3000]{h.observe([1,2],now,1000,[2_000_000;4]);}
+        for now in [299000,300000,301000]{h.observe([1,2],now,1000,[250_000;4]);}
+        assert_eq!(h.weights([1,2],301000,base),[16000;4]);
+        assert_eq!(h.weights([1,2],303001,base),base);
+        for now in [304000,305000,306000]{h.observe([1,2],now,1000,[250_000;4]);}
+        assert_eq!(h.weights([1,2],306000,base),[2000;4]);
     }
     #[test]fn gaps_and_invalid_samples_do_not_learn(){
         let mut h=History::default();let base=[1,1,1,1];

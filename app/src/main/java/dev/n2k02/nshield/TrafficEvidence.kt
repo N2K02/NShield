@@ -25,6 +25,7 @@ internal class TrafficEvidence{
 internal object SamplingPolicy{
     fun delayMs(interactive:Boolean,recovering:Boolean)=if(recovering||interactive)1000L else 3000L
     fun probeMs(interactive:Boolean,failed:Boolean)=if(failed)3000L else if(interactive)60_000L else 120_000L
+    fun waitingMs(interactive:Boolean)=if(interactive)1000L else 3000L
     fun memoryMs(interactive:Boolean)=if(interactive)120_000L else 300_000L
 }
 

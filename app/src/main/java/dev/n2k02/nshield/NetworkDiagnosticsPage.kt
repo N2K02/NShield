@@ -29,7 +29,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Native network capabilities",style=MaterialTheme.typography.titleMedium)
-                Text(if(active)"Rust local planning server • Automatic link optimisation" else "Rust local planning server starts with NShield",style=MaterialTheme.typography.bodySmall)
+                Text(if(active)"Rust planning engine • Automatic link optimisation" else "Rust planning engine starts with NShield",style=MaterialTheme.typography.bodySmall)
                 for(name in listOf("NETWORK_FACTORY","MANAGE_TEST_NETWORKS","CREATE_APP_SPECIFIC_NETWORK")){
                     val grant=state?.grants?.firstOrNull{it.name==name}?.granted
                     ShizukuDiagnosticRow(when(name){"NETWORK_FACTORY"->"Network factory";"MANAGE_TEST_NETWORKS"->"Test networks";else->"App-specific network"},when(grant){true->"GRANTED";false->"DENIED";null->"UNKNOWN"},grant==true)

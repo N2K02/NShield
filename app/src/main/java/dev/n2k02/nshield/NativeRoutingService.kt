@@ -138,7 +138,7 @@ class NativeRoutingService:Service(){
                 if(w!=null&&m!=null&&defaultWifi())break
                 if(SystemClock.elapsedRealtime()>=deadline)throw NetworkInterrupted("Both validated networks unavailable")
                 ShieldState.status.value="Waiting for Wi-Fi and mobile"
-                delay(350)
+                delay(SamplingPolicy.waitingMs(getSystemService(PowerManager::class.java).isInteractive))
             }
             val wifiBefore=valid(wifi)?.network?:error("Wi-Fi unavailable")
             val mobileBefore=valid(mobile)?.network?:error("Mobile unavailable")
@@ -183,7 +183,6 @@ class NativeRoutingService:Service(){
             ShieldState.log("System route audit: "+audit.result.label+" "+audit.detail())
             check(!audit.result.unhealthy){"Android routing verification failed; restoring original routing"}
             val sessionHealth=SessionHealth()
-            ShieldState.log("Multipath capability: "+withContext(Dispatchers.IO){MultipathCapability.status()})
             var nextProbe=SystemClock.elapsedRealtime()+60_000
             var failedChecks=0
             var nextAudit=SystemClock.elapsedRealtime()+if(audit.result==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000

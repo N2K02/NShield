@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LegacyTransportCleanup.start(applicationContext)
         LiveUpdater.init(this)
         setContent { N2K02Theme { Screen() } }
     }

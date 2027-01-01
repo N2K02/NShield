@@ -28,4 +28,9 @@ class TrafficEvidenceTest{
         assertEquals(120000L,SamplingPolicy.probeMs(false,false))
         assertEquals(3000L,SamplingPolicy.probeMs(false,true))
     }
+
+    @org.junit.Test fun waitingPollSlowsWhenScreenIsOff(){
+        org.junit.Assert.assertEquals(1000L,SamplingPolicy.waitingMs(true))
+        org.junit.Assert.assertEquals(3000L,SamplingPolicy.waitingMs(false))
+    }
 }
