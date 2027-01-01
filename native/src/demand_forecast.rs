@@ -177,7 +177,18 @@ pub fn recommend(f:&Forecast,current_mobile:&[i32],fixed:&[i32],foreground:Optio
     // A realtime candidate may not be moved merely because throughput looks better.
     let bulk_locked:Vec<i32>=locked.iter().copied().chain(f.ids.iter().enumerate()
         .filter_map(|(i,&id)|(classes[i]==ServiceClass::Realtime).then_some(id))).collect();
-    let move_uid=super::live_allocation::choose(&f.ids,&f.down,&f.up,current_mobile,&bulk_locked,capacity);
+    // Reserve the same directional headroom for an already assigned real-time
+    // UID as for a proposed latency move. Filter inside the search so a safer
+    // alternative remains eligible. Never infer real-time status from volume.
+    let mut realtime=[false;2];
+    for (i,uid) in f.ids.iter().enumerate(){
+        if classes[i]==ServiceClass::Realtime {
+            realtime[usize::from(mobile.contains(uid))]=true;
+        }
+    }
+    let move_uid=super::live_allocation::choose_guarded(&f.ids,&f.down,&f.up,current_mobile,
+        &bulk_locked,capacity,|side,load| !realtime[side] ||
+            (utilization(load[0],side,0)<=0.80 && utilization(load[1],side,1)<=0.80));
     if move_uid!=0{return Decision{move_uid,reason:Reason::MeaningfulThroughputHeadroom}}
     if unknown_latency{return hold(Reason::UnknownLatencyEvidence)}
     hold(Reason::NoSafeCandidate)
@@ -249,6 +260,21 @@ mod tests {
             up:vec![2_000_000,1_000_000,100_000,0],busy_or_uncertain:vec![10002],observed_at:REF_MS,epoch:7}
     }
     const CLASSES:[ServiceClass;4]=[ServiceClass::Realtime,ServiceClass::Bulk,ServiceClass::Unknown,ServiceClass::Unknown];
+    #[test]
+    fn bulk_moves_preserve_realtime_download_and_upload_headroom(){
+        for upload in [false,true] {
+            let mut f=mixed();
+            f.down=vec![2_000_000,20_000_000,12_000_000,0];
+            f.up=vec![0;4];
+            if upload {core::mem::swap(&mut f.down,&mut f.up);}
+            let links=[link(REF_MS,1000,1000,30,1,0);2];
+            let decide=|classes:&[ServiceClass]|recommend(&f,&[10001],&[],Some(&[10001]),classes,links,REF_MS,0,true).move_uid;
+            assert_eq!(decide(&[ServiceClass::Bulk;4]),10003);
+            assert_eq!(decide(&CLASSES),0);
+            let faster=[links[0],link(REF_MS,2000,2000,30,1,0)];
+            assert_eq!(recommend(&f,&[10001],&[],Some(&[10001]),&CLASSES,faster,REF_MS,0,true).move_uid,10003);
+        }
+    }
     #[test]fn active_call_and_video_are_protected_but_future_idle_call_prefers_latency(){
         let f=mixed();
         // Wi-Fi has more throughput; cellular independently has much lower latency.

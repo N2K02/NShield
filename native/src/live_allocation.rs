@@ -2,6 +2,11 @@
 //! demand, not a rate limiter or a claim that active sockets can be migrated.
 use std::collections::BTreeSet;
 pub fn choose(ids:&[i32],down:&[i64],up:&[i64],current:&[i32],locked:&[i32],capacity:[u32;4])->i32{
+    choose_guarded(ids,down,up,current,locked,capacity,|_,_|true)
+}
+
+pub fn choose_guarded(ids:&[i32],down:&[i64],up:&[i64],current:&[i32],locked:&[i32],
+    capacity:[u32;4],allow_destination:impl Fn(usize,[f64;2])->bool)->i32{
     let n=ids.len();
     if n<2||n>10000||down.len()!=n||up.len()!=n||capacity.contains(&0)||
         ids.iter().any(|u|!(10000..=19999).contains(u))||
@@ -32,6 +37,7 @@ pub fn choose(ids:&[i32],down:&[i64],up:&[i64],current:&[i32],locked:&[i32],capa
             next[from][d]=(next[from][d]-bytes as f64).max(0.0);
             next[to][d]+=bytes as f64;
         }
+        if !allow_destination(to,next[to]){continue}
         let cost=score(next);
         if cost<best && cost<=before*0.85{
             best=cost;result=if to==1{uid}else{-uid};
