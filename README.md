@@ -60,3 +60,6 @@ TCP Boost increment: Android's QUIC VPN now terminates each public IPv4 TCP flow
 Dual-stack QUIC v4 now routes public IPv4/IPv6 TCP and UDP, including per-flow TCP Boost and UDP FEC. Android detects changed physical networks/IPv4 addresses and replaces the protected QUIC socket while preserving the other lane and connection where possible. Relay IPv6 connectivity and a reachable second endpoint are still necessary; full simultaneous loss can terminate flows. Await CI and device validation.
 
 Complete QUIC session loss triggers authenticated reconnection with the original VPN interface retained; existing TCP flows may reset. Individual path changes are intended to preserve the open connection. The new source-address-change and IPv6 TCP tests are included in CI.
+
+### Automatic relay lifecycle
+Home Start on an unpaired device starts native acceleration plus the authenticated Rust relay when Shizuku is ready, or the relay alone without Shizuku. An approved paired client starts the remote bonding VPN instead; it does not listen locally. The Home card exposes pairing when the server is ready. Stop/Quit and the native service's cleanup release the relay; no boot autostart, automatic trust of unknown peers, or external provider. The relay waits automatically for a local IPv4 address. A reachable peer and initial secure pairing remain necessary.

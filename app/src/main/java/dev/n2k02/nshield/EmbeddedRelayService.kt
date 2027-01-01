@@ -17,6 +17,9 @@ class EmbeddedRelayService:Service(){
     private var token=0L
     private var worker:Thread?=null
     private var profile:File?=null
+    private var companion=false
+    private var started=false
+    private val retry=Runnable{launchWorker()}
     @Volatile private var stopping=false
     private val poll=object:Runnable{
         override fun run(){
@@ -48,26 +51,43 @@ class EmbeddedRelayService:Service(){
         return candidates.minWithOrNull(compareBy<Pair<Int,String>>{it.first}.thenBy{it.second})?.second
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
-        if(intent?.action=="stop"){requestStop();return START_NOT_STICKY}
-        if(worker!=null)return START_NOT_STICKY
+        if(intent?.action=="stop"){
+            if(companion)stopService(Intent(this,NativeRoutingService::class.java))
+            requestStop();return START_NOT_STICKY
+        }
+        if(started)return START_NOT_STICKY
+        started=true
+        companion=intent?.getBooleanExtra("companion",false)==true
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("embedded_relay","Private relay",NotificationManager.IMPORTANCE_LOW))
         val stop=PendingIntent.getService(this,20,Intent(this,EmbeddedRelayService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         startForeground(20,Notification.Builder(this,"embedded_relay").setSmallIcon(R.drawable.ic_accelerator_notification)
-            .setContentTitle("NShield private relay").setContentText("Authenticated test endpoint")
+            .setContentTitle("NShield private relay").setContentText("Authenticated Rust relay")
             .setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
-        if(intent?.action!="start"||!NativeCore.available||ShieldState.status.value!="Starting relay server"||
-            ShieldState.nativeActive.value||ShieldState.bondingLabActive.value||SystemRouting(this).pending){
+        val allowed=if(companion)ShieldState.nativeActive.value else
+            ShieldState.status.value=="Starting relay server"&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending
+        if(intent?.action!="start"||!NativeCore.available||!ShieldState.embeddedRelayActive.value||!allowed||ShieldState.bondingLabActive.value){
             fail("Relay cannot start while another mode is active.");return START_NOT_STICKY
         }
+        launchWorker()
+        return START_NOT_STICKY
+    }
+    private fun launchWorker(){
+        if(stopping||worker!=null)return
+        if(companion&&!ShieldState.nativeActive.value){requestStop();return}
         val host=address()
-        if(host==null){fail("No reachable local IPv4 address found.");return START_NOT_STICKY}
+        if(host==null){
+            ShieldState.embeddedRelayStatus.value="Waiting for network"
+            if(!companion)ShieldState.status.value="Waiting for relay network"
+            handler.postDelayed(retry,2000)
+            return
+        }
         val parent=File(filesDir,"relay-identities")
-        if(!parent.isDirectory&&!parent.mkdirs()){fail("Relay identity storage unavailable.");return START_NOT_STICKY}
+        if(!parent.isDirectory&&!parent.mkdirs()){fail("Relay identity storage unavailable.");return}
         val dir=File(parent,host)
         profile=File(dir,"android.nshield-pairing.json")
         token=NativeCore.reserveEmbeddedRelay()
-        if(token==0L){fail("Relay worker already reserved.");return START_NOT_STICKY}
+        if(token==0L){fail("Relay worker already reserved.");return}
         val id=token
         ShieldState.embeddedRelayStatus.value="Generating credentials and starting server"
         worker=Thread({
@@ -78,29 +98,33 @@ class EmbeddedRelayService:Service(){
                 ShieldState.embeddedRelayProfile.value=null
                 ShieldState.embeddedRelayActive.value=false
                 ShieldState.embeddedRelayStatus.value="Stopped"
-                ShieldState.status.value="Stopped"
+                if(!companion)ShieldState.status.value="Stopped"
                 if(result!=0&&!stopping)ShieldState.notice.value="Relay failed to start or disconnected."
                 ShieldState.log("Embedded Rust relay stopped")
                 stopSelf()
             }
         },"nshield-relay").apply{start()}
-        ShieldState.status.value="Relay server active"
+        if(!companion)ShieldState.status.value="Relay server active"
         handler.post(poll)
-        return START_NOT_STICKY
     }
     private fun fail(message:String){
         ShieldState.notice.value=message
         ShieldState.embeddedRelayActive.value=false
         ShieldState.embeddedRelayStatus.value="Stopped"
-        ShieldState.status.value="Stopped"
+        if(!companion)ShieldState.status.value="Stopped"
         stopSelf()
     }
     private fun requestStop(){
-        stopping=true;handler.removeCallbacks(poll)
+        stopping=true;handler.removeCallbacks(poll);handler.removeCallbacks(retry)
         ShieldState.embeddedRelayProfile.value=null
         ShieldState.embeddedRelayStatus.value="Stopping"
         if(token!=0L)NativeCore.stopEmbeddedRelay(token)
-        if(worker==null)stopSelf()
+        if(worker==null){
+            ShieldState.embeddedRelayActive.value=false
+            ShieldState.embeddedRelayStatus.value="Stopped"
+            if(!companion)ShieldState.status.value="Stopped"
+            stopSelf()
+        }
     }
     override fun onDestroy(){requestStop();super.onDestroy()}
 }

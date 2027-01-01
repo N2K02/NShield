@@ -81,30 +81,19 @@ internal fun EmbeddedRelayPage(editable:Boolean,onStop:()->Unit){
     }
     Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Text("Relay server",style=MaterialTheme.typography.titleLarge)
             Text(if(active)status else "Ready to start",style=MaterialTheme.typography.titleMedium)
-            Text("This phone creates its own trusted credentials and runs the private Rust test server. No paid provider, manual IP, ports or certificate setup.")
+            Text("This phone creates its own trusted credentials and runs the private Rust relay. No paid provider, manual IP, ports or certificate setup.")
             if(active){
                 Button(enabled=profile!=null&&!exporting,onClick={showingQr=true},modifier=Modifier.fillMaxWidth()){Text("Show pairing QR")}
                 FilledTonalButton(enabled=profile!=null&&!exporting,onClick={export.launch("nshield.nshield-pairing.json")},modifier=Modifier.fillMaxWidth()){
                     Text(if(exporting)"Exporting…" else "Export pairing file")
                 }
-                FilledTonalButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop relay")}
+                FilledTonalButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop nShield")}
             }else{
-                Button(enabled=editable,onClick={
-                    if(ShieldState.status.value=="Stopped"&&!SystemRouting(context).pending){
-                        ShieldState.embeddedRelayActive.value=true
-                        ShieldState.status.value="Starting relay server"
-                        ShieldState.embeddedRelayStatus.value="Starting"
-                        try{context.startForegroundService(Intent(context,EmbeddedRelayService::class.java).setAction("start"))}
-                        catch(_:Exception){
-                            ShieldState.embeddedRelayActive.value=false;ShieldState.status.value="Stopped"
-                            ShieldState.embeddedRelayStatus.value="Stopped";ShieldState.notice.value="Could not start relay."
-                        }
-                    }
-                },modifier=Modifier.fillMaxWidth()){Text("Start relay")}
+                Text("The relay starts automatically from Home when this device is not using an approved remote relay.",style=MaterialTheme.typography.bodyMedium)
+                Button(enabled=editable,onClick={RelayLaunch.start(context)},modifier=Modifier.fillMaxWidth()){Text("Start relay")}
             }
-            Text("Import the exported secret file on the other phone in Bonding lab. Both physical networks must be able to reach this phone. The paired client can use experimental public IPv4 TCP/UDP internet forwarding. Private destinations and IPv6 are not supported.",style=MaterialTheme.typography.bodySmall)
+            Text("Import the exported secret file on the other phone in Bonding lab. Both physical networks must be able to reach this phone. The paired client can use public IPv4/IPv6 TCP and UDP with Multipath QUIC. Both paths must reach this device. Private destinations are blocked.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

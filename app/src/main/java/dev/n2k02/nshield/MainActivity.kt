@@ -98,6 +98,8 @@ class MainActivity : ComponentActivity() {
         val active by ShieldState.nativeActive.collectAsState()
         val labActive by ShieldState.bondingLabActive.collectAsState()
         val relayActive by ShieldState.embeddedRelayActive.collectAsState()
+        val relayStatus by ShieldState.embeddedRelayStatus.collectAsState()
+        val relayProfile by ShieldState.embeddedRelayProfile.collectAsState()
         val wifi by ShieldState.wifiReady.collectAsState()
         val mobile by ShieldState.mobileReady.collectAsState()
         val wt by ShieldState.nativeWifi.collectAsState()
@@ -194,7 +196,7 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup{
                                 SettingsTile(Icons.Rounded.Apps,"App connections","${excluded.size} opted out",{page="App connections"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
-                                SettingsTile(Icons.Rounded.Share,"Relay server","Use this phone as a private relay",{page="Relay server"})
+                                SettingsTile(Icons.Rounded.Share,"Relay server",if(relayActive)relayStatus else "Starts automatically with nShield",{page="Relay server"})
                                 SettingsTile(Icons.Rounded.Speed,"Bonding lab","Optional one-time relay setup",{page="Bonding lab"})
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
@@ -221,7 +223,7 @@ class MainActivity : ComponentActivity() {
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                         Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
                                         Spacer(Modifier.weight(1f))
-                                        StatusPill(if(automaticBonding)"Relay paired" else if(ready)"Shizuku ready" else "Setup required",automaticBonding||ready)
+                                        StatusPill(if(automaticBonding)"Relay paired" else if(ready)"Shizuku ready" else if(NativeCore.available)"Relay available" else "Setup required",automaticBonding||ready||NativeCore.available)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                     Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
@@ -233,18 +235,22 @@ class MainActivity : ComponentActivity() {
                                         else when(AcceleratorMode.choose(true,BondingLaunch.existingVpn(this@MainActivity),paired!=null,bondingApproved,android.os.Build.VERSION.SDK_INT>=29,ready)){
                                             AcceleratorMode.Choice.BLOCKED->ShieldState.notice.value="Stop the existing VPN first."
                                             AcceleratorMode.Choice.SYSTEM->startNative()
-                                            AcceleratorMode.Choice.SETUP->page="Shizuku"
+                                            AcceleratorMode.Choice.RELAY->{if(!RelayLaunch.start(this@MainActivity))ShieldState.notice.value="Relay cannot start. Check setup."}
                                             AcceleratorMode.Choice.BONDING->paired?.let{c->
                                                 val intent=VpnService.prepare(this@MainActivity)
                                                 if(intent==null){if(!BondingLaunch.start(this@MainActivity,c,true))ShieldState.notice.value="Could not start bonding."}
                                                 else{pendingBonding=c;vpnConsent.launch(intent)}
                                             }
                                         }
-                                    },enabled=!busy&&pendingBonding==null&&(needsStop||automaticBonding||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    },enabled=!busy&&pendingBonding==null&&(needsStop||automaticBonding||NativeCore.available&&permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready||automaticBonding)"Start" else "Set up")
+                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else "Start")
                                     }
-                                    Text(if(relayActive)"Private relay server • No VPN" else if(labActive)when(status){"Multipath QUIC active","Multipath QUIC recovering"->"Multipath QUIC • VPN";"IPv4 bonding active"->"IPv4 bonding • VPN";else->"Private bonding lab • VPN"} else if(automaticBonding)"Automatic relay bonding" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    Text(if(relayActive&&active)"Native accelerator + private relay" else if(relayActive)"Private relay server • No VPN" else if(labActive)when(status){"Multipath QUIC active","Multipath QUIC recovering"->"Multipath QUIC • VPN";"IPv4 bonding active"->"IPv4 bonding • VPN";else->"Private bonding lab • VPN"} else if(automaticBonding)"Automatic relay bonding" else if(ready)"Automatic system routing + relay" else "Automatic private relay • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    if(relayActive){
+                                        Text(relayStatus,style=MaterialTheme.typography.bodySmall)
+                                        FilledTonalButton(onClick={page="Relay server"},enabled=relayProfile!=null,modifier=Modifier.fillMaxWidth()){Text("Pair another device")}
+                                    }
                                 }
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

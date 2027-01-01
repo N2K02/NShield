@@ -30,11 +30,11 @@ internal object BondingLaunch {
     }
 }
 internal object AcceleratorMode {
-    enum class Choice{BLOCKED,BONDING,SYSTEM,SETUP}
+    enum class Choice{BLOCKED,BONDING,SYSTEM,RELAY}
     fun choose(idle:Boolean,existingVpn:Boolean,paired:Boolean,approved:Boolean,platformSupported:Boolean,shizukuReady:Boolean):Choice=when{
         !idle||existingVpn->Choice.BLOCKED
         paired&&approved&&platformSupported->Choice.BONDING
         shizukuReady->Choice.SYSTEM
-        else->Choice.SETUP
+        else->Choice.RELAY
     }
 }
