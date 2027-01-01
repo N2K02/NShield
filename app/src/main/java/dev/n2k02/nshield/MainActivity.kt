@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"Excluded apps"->Icons.Rounded.Apps;"App connections"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
                 Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
@@ -164,6 +164,7 @@ class MainActivity : ComponentActivity() {
                     val experimental by LiveUpdater.experimentalEnabled.collectAsState()
                     N2K02UpdatePage(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.padding(pad),experimentalEnabled=experimental,onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
                 }
+                "App connections"->AppConnectionsPage(excluded,Modifier.padding(pad))
                 "Excluded apps"->AppPicker(title=page,description="Choose apps NShield should leave on their normal Android routing. None are excluded by default.",query=query,onQuery={query=it},selected=excluded,exclusions=excluded,isExclusion=true,editable=!needsStop&&!busy,onToggle={pkg,checked->
                     excluded=AppSelection.sanitize(if(checked)excluded+pkg else excluded-pkg,packageName)
                     prefs.edit().putStringSet("excludedApps",excluded).apply()
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
                     when(page){
                         "Settings"->{
                             SettingsGroup{
+                                SettingsTile(Icons.Rounded.Apps,"App connections","Accelerator, Wi-Fi or mobile",{page="App connections"})
                                 SettingsTile(Icons.Rounded.Apps,"Excluded apps","${excluded.size} selected",{query="";page="Excluded apps"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})

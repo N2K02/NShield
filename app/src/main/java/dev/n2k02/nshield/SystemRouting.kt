@@ -113,6 +113,23 @@ class SystemRouting(private val context:Context) {
                 pm.getPackagesForUid(uid)?.toSet()!=setOf(pkg))null else uid
         }.toSet()
     }
+    /** Read-only snapshot for the app list. Never modifies the policy. */
+    internal fun appRoutingSnapshot():AppRoutingSnapshot = synchronized(policyLock){
+        val cm=context.getSystemService(ConnectivityManager::class.java)
+        val caps=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
+        val normal=when{
+            caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)->AppConnection.UNKNOWN
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->AppConnection.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->AppConnection.MOBILE
+            else->AppConnection.UNKNOWN
+        }
+        val preferred=runCatching{UidPreference.parse(read())}.getOrNull()
+        val plan=ShieldState.routePlan.value
+        val active=ShieldState.nativeActive.value
+        val stable=active&&ShieldState.status.value=="System routing active"&&plan?.settingsVerified==true&&journalMatches()&&normal==AppConnection.WIFI
+        val managed=if(stable)plan!!.apps.filter{it.preference==RoutePreference.MOBILE}.map{it.pkg}.toSet()else emptySet()
+        AppRoutingSnapshot(preferred,normal,managed,(pending||active)&&!stable)
+    }
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
     fun applyAutomatic(excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
@@ -163,7 +180,7 @@ class SystemRouting(private val context:Context) {
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
             if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
-            val result=apply(selected,excluded,managed)
+            val result=apply(selected,excluded,managed,before,defaultBefore,ids)
             if(pending&&journalMatches()){
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size))
@@ -172,29 +189,28 @@ class SystemRouting(private val context:Context) {
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean=false):String = synchronized(policyLock) {
+    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean,expectedBefore:String?,expectedDefault:android.net.Network?,expectedIds:Set<Int>):String = synchronized(policyLock) {
         if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
         if(pending)return@synchronized "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before applying."
         val filtered=selected-excluded-context.packageName
         val ids=selectionUids(filtered)
-        if(ids.isEmpty()||ids.size!=filtered.size)return@synchronized "Select supported, installed apps with unique UIDs."
+        if(ids.isEmpty()||ids.size!=filtered.size||ids!=expectedIds)return@synchronized "Select supported, installed apps with unique UIDs."
         val blocked=selectionUids(excluded)
         return@synchronized try{
             val before=read()
+            if(before!=expectedBefore||context.getSystemService(ConnectivityManager::class.java).activeNetwork!=expectedDefault)return@synchronized "Network or preference changed; retry."
             val next=UidPreference.merge(before,ids,blocked)?:return@synchronized "Existing policy could not be safely merged."
             if(UidPreference.parse(before)==UidPreference.parse(next))return@synchronized "These apps already prefer mobile data. No change made."
             // Journal before mutation, including whether setting was absent.
             if(next.length>16384)return@synchronized "Routing preference too large."
             if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",false).putBoolean("absent",before==null)
                 .putString("before",before?:"").putString("applied",next).commit())return@synchronized "Could not save rollback journal."
-            if(read()!=before){clear();return@synchronized "System preference changed externally; no write made."}
+            if(read()!=before||context.getSystemService(ConnectivityManager::class.java).activeNetwork!=expectedDefault||selectionUids(filtered)!=expectedIds){clear();return@synchronized "Network, app identity or preference changed; no write made."}
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return@synchronized "Write or verification failed. Use Restore to resolve the saved journal."
             }
-            val existing=UidPreference.parse(before).orEmpty()
-            val byUid=filtered.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
-            ShieldState.routePlan.value=RoutePlan(ids.size,-1,"Manual preference",true,RouteAssignments.build(byUid,ids,existing,null))
+            // The complete automatic plan is published by applyAutomatic after verification.
             "System preference saved for "+ids.size+" apps; verify actual traffic on device."
         }catch(_:Exception){"System rejected the setting. Check Restore if a journal exists."}
     }
