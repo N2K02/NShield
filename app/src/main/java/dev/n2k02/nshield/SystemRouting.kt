@@ -161,9 +161,8 @@ class SystemRouting(private val context:Context) {
                 ?:AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
             ShieldState.log("Capacity source: "+if(calibrated!=null)"recent parallel transfer calibration" else "Android link estimates")
             ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
-            val learned=if(demand!=null&&calibrated==null)FeedbackStore(context).weight(active.linkDownstreamBandwidthKbps,cell)else 100
-            val wifiWeight=FeedbackPolicy.boost(estimate.wifi,learned)
-            ShieldState.log("Adaptive policy: next-session Wi-Fi weight="+learned+"%; history="+(demand!=null))
+            val wifiWeight=estimate.wifi
+            ShieldState.log("Adaptive policy: capacity weights="+wifiWeight+"/"+estimate.mobile+"; history="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
             val resultIds=if(demand!=null)NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,estimate.mobile)
                 else NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,estimate.mobile)
@@ -185,7 +184,7 @@ class SystemRouting(private val context:Context) {
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(demand!=null)"Recent traffic demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand))
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size))
             }
-            if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Capacity unknown: Wi-Fi-first plan." else "Weighted by link estimates and Wi-Fi preference.")
+            if(pending) result+" Initial split: "+(byUid.size-fixed.size-ids.size)+" default / "+(fixed.size+ids.size)+" cellular-preferred eligible apps. "+(if(cell==0)"Capacity unknown: Wi-Fi-first plan." else "Weighted by available link capacity.")
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }

@@ -42,7 +42,11 @@ internal object TrafficMetrics {
         val unit=when(scale){1_073_741_824.0->"GiB";1_048_576.0->"MiB";1024.0->"KiB";else->"B"}
         return if(scale==1.0)"$n B" else String.format(Locale.ROOT,"%.1f %s",n/scale,unit)
     }
-    fun speed(value:Double)=String.format(Locale.ROOT,"%.1f Mbps",value.coerceAtLeast(0.0))
+    fun combined(wifi:InterfaceTraffic?,mobile:InterfaceTraffic?):Pair<Double,Double>?{
+        if(wifi==null&&mobile==null)return null
+        return (wifi?.downMbps?:0.0)+(mobile?.downMbps?:0.0) to (wifi?.upMbps?:0.0)+(mobile?.upMbps?:0.0)
+    }
+    fun speed(value:Double)=String.format(Locale.ROOT,"%.1f Mbps",value.takeIf{it.isFinite()&&it>=0.0}?:0.0)
 }
 
 @Composable
@@ -81,11 +85,11 @@ internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,by
             }
             Text(if(ready)"Available" else "Not acquired",style=MaterialTheme.typography.labelMedium,
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if(nativeMode&&nativeTraffic==null)"—" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps+nativeTraffic.upMbps else rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+            Text(if(nativeMode&&nativeTraffic==null)"—" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps else rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
             if(nativeMode&&nativeTraffic!=null){
-                Text("↓ "+TrafficMetrics.speed(nativeTraffic.downMbps),style=MaterialTheme.typography.bodySmall)
+                Text("Download",style=MaterialTheme.typography.labelSmall)
                 Text("↑ "+TrafficMetrics.speed(nativeTraffic.upMbps),style=MaterialTheme.typography.bodySmall)
-                Text(TrafficMetrics.bytes(nativeTraffic.rxBytes+nativeTraffic.txBytes)+" observed",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(TrafficMetrics.bytes(nativeTraffic.totalBytes)+" observed",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }else Text(if(nativeMode)"Interface data unavailable" else TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

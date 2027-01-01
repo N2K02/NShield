@@ -61,3 +61,11 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_calibratedWeights(env:J
     if env.set_int_array_region(&out,0,&weights).is_err(){return null_mut();}
     out.into_raw()
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_parallelPayloads(env:JNIEnv,_:JClass,wifi:i32,mobile:i32,total:i32)->jni::sys::jintArray{
+    let Some(values)=calibration::payloads(wifi,mobile,total)else{return null_mut()};
+    let Ok(out)=env.new_int_array(2)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&values).is_err(){return null_mut();}
+    out.into_raw()
+}

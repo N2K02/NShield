@@ -40,7 +40,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
-                Text("Compare independent HTTPS transfers over Wi-Fi and mobile, then run both together. Uses Cloudflare, about 8 MiB total (4 MiB mobile) plus overhead. Recent results inform the next Start; active routes are unchanged.",style=MaterialTheme.typography.bodySmall)
+                Text("Compare independent downloads, then split a parallel test according to measured speeds. Uses Cloudflare, about 8 MiB total (up to 5.75 MiB mobile) plus overhead. Recent results inform the next Start; active routes are unchanged.",style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(enabled=active&&wifiReady&&mobileReady&&!testing&&!busy,onClick={
                     testing=true;result=null;testMessage=""
                     scope.launch{

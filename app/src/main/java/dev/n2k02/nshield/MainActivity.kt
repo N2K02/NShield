@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
                         }
                         else->{
                             val both=wifi&&mobile
-                            val rate=(wt?.downMbps?:0.0)+(wt?.upMbps?:0.0)+(mt?.downMbps?:0.0)+(mt?.upMbps?:0.0)
+                            val rates=TrafficMetrics.combined(wt,mt)
                             Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
                                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -203,8 +203,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                     Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
-                                    Text(if(wt==null||mt==null)"— Mbps" else TrafficMetrics.speed(rate),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
-                                    Text("Observed device traffic",style=MaterialTheme.typography.labelMedium)
+                                    Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
+                                    Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
+                                    Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
                                     Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
                                         Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")

@@ -47,7 +47,15 @@ internal object RoutingAudit {
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:AuditServiceDisconnected){RoutingAuditEvidence.unavailable(AuditReason.SERVICE_DISCONNECTED,expected.size)}
         catch(e:android.os.DeadObjectException){RoutingAuditEvidence.unavailable(AuditReason.SERVICE_DEAD,expected.size)}
-        catch(e:SecurityException){RoutingAuditEvidence.unavailable(AuditReason.SHELL_UNAUTHORIZED,expected.size)}
+        catch(e:SecurityException){
+            val reason=when(e.message){
+                "Invalid service identity or caller"->AuditReason.SERVICE_IDENTITY_INVALID
+                "Caller package lookup unavailable"->AuditReason.CALLER_LOOKUP_FAILED
+                "Caller package not authorized"->AuditReason.CALLER_NOT_ALLOWED
+                else->AuditReason.SHELL_UNAUTHORIZED
+            }
+            RoutingAuditEvidence.unavailable(reason,expected.size)
+        }
         catch(e:Exception){RoutingAuditEvidence.unavailable(stage,expected.size)}
         finally{runCatching{Shizuku.unbindUserService(args,connection,true)}}
     }

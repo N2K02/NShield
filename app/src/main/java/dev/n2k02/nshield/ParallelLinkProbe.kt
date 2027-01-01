@@ -21,7 +21,11 @@ internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,va
     val wifiSolo:TransferReading,val mobileSolo:TransferReading,val parallel:ParallelReading){
     fun usable(wifi:Long,mobile:Long,now:Long):Boolean =
         wifi==wifiHandle&&mobile==mobileHandle&&wifi!=mobile&&now>=measuredAt&&now-measuredAt<=15*60_000L&&
-            listOf(wifiSolo,mobileSolo,parallel.wifi,parallel.mobile).all{it.bytes==ParallelLinkProbe.PAYLOAD&&it.elapsedMs in 1..15_000}&&
+            listOf(wifiSolo,mobileSolo).all{it.bytes==ParallelLinkProbe.PAYLOAD}&&
+            listOf(wifiSolo,mobileSolo,parallel.wifi,parallel.mobile).all{it.elapsedMs in 1..15_000}&&
+            parallel.wifi.bytes in 262144..(2*ParallelLinkProbe.PAYLOAD-262144)&&
+            parallel.mobile.bytes in 262144..(2*ParallelLinkProbe.PAYLOAD-262144)&&
+            parallel.wifi.bytes+parallel.mobile.bytes==2*ParallelLinkProbe.PAYLOAD&&
             parallel.elapsedMs in 1..20_000&&parallel.overlapMs in 1..parallel.elapsedMs
     fun weights():IntArray?=NativeCore.calibratedWeights(wifiSolo.kbps,mobileSolo.kbps,parallel.wifi.kbps,parallel.mobile.kbps)
 }
@@ -39,7 +43,7 @@ internal object ParallelLinkProbe{
         cm.getNetworkCapabilities(n)?.takeIf{valid(it,NetworkCapabilities.TRANSPORT_CELLULAR)}?.let{n to it.linkDownstreamBandwidthKbps}
     }.maxByOrNull{it.second}?.first
     /** Explicit user-initiated test. No process-wide binding, no routing writes.
-     * Exactly two 2 MiB transfers per interface, excluding protocol overhead. */
+     * Two solo 2 MiB transfers, then a capacity-weighted 4 MiB parallel test. */
     suspend fun run(context:Context):LinkCalibration?{
         if(!lock.tryLock())return null
         try{
@@ -55,10 +59,12 @@ internal object ParallelLinkProbe{
                 ensureActive();if(!unchanged())return@withContext null
                 val b=transfer(m)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
+                val payload=NativeCore.parallelPayloads(a.kbps,b.kbps,(2*PAYLOAD).toInt())
+                    ?.takeIf{it.size==2&&it.all{n->n>=262144}&&it.sumOf{n->n.toLong()}==2*PAYLOAD}?:return@withContext null
                 val start=SystemClock.elapsedRealtime()
                 val both=coroutineScope{
-                    val x=async{transfer(w)}
-                    val y=async{transfer(m)}
+                    val x=async{transfer(w,payload[0].toLong())}
+                    val y=async{transfer(m,payload[1].toLong())}
                     x.await() to y.await()
                 }
                 ensureActive()
@@ -73,21 +79,21 @@ internal object ParallelLinkProbe{
             }
         }finally{lock.unlock()}
     }
-    private suspend fun transfer(network:Network):TransferReading?{
+    private suspend fun transfer(network:Network,bytes:Long=PAYLOAD):TransferReading?{
         val start=SystemClock.elapsedRealtime()
-        val c=runCatching{network.openConnection(URL("https://speed.cloudflare.com/__down?bytes="+PAYLOAD)) as HttpsURLConnection}.getOrNull()?:return null
+        val c=runCatching{network.openConnection(URL("https://speed.cloudflare.com/__down?bytes="+bytes)) as HttpsURLConnection}.getOrNull()?:return null
         return try{
             c.instanceFollowRedirects=false;c.useCaches=false;c.connectTimeout=4000;c.readTimeout=2000
             c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("Connection","close")
-            if(c.responseCode!=200||c.contentLengthLong.let{it>=0&&it!=PAYLOAD})return null
+            if(c.responseCode!=200||c.contentLengthLong.let{it>=0&&it!=bytes})return null
             val buffer=ByteArray(16384);var received=0L
             var readStarted=0L
             c.inputStream.use{input->
                 readStarted=SystemClock.elapsedRealtime()
-                while(received<PAYLOAD){
+                while(received<bytes){
                     currentCoroutineContext().ensureActive()
                     if(SystemClock.elapsedRealtime()-start>15000)return null
-                    val n=input.read(buffer,0,minOf(buffer.size.toLong(),PAYLOAD-received).toInt())
+                    val n=input.read(buffer,0,minOf(buffer.size.toLong(),bytes-received).toInt())
                     if(n<=0)return null
                     received+=n
                 }
