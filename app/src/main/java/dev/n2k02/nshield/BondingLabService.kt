@@ -65,12 +65,19 @@ class BondingLabService:VpnService(){
             try{runLab(config)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){if(!stopping)ShieldState.notice.value="Bonding lab stopped: "+e.javaClass.simpleName}
-            finally{
+            finally{closeResources()}
+        }.also{ worker->
+            // Completion also runs if cancellation happens before the coroutine
+            // body begins. Keep the shared status reserved until the worker exits.
+            worker.invokeOnCompletion{
                 closeResources()
-                withContext(NonCancellable+Dispatchers.Main){
-                    ShieldState.bondingLabActive.value=false
-                    ShieldState.status.value="Stopped"
-                    ShieldState.log("Bonding lab cleanup complete")
+                Handler(Looper.getMainLooper()).post{
+                    if(ownsState){
+                        ownsState=false
+                        ShieldState.bondingLabActive.value=false
+                        ShieldState.status.value="Stopped"
+                        ShieldState.log("Bonding lab cleanup complete")
+                    }
                     stopSelf()
                 }
             }
@@ -94,8 +101,8 @@ class BondingLabService:VpnService(){
         val address=InetAddress.getByAddress(config.addressBytes())
         val wifi=connect(links.first,address,config.host,config.wifiPort,tls)
         val mobile=connect(links.second,address,config.host,config.mobilePort,tls)
-        val a=bridge(wifi);val b=bridge(mobile)
-        val tun=synchronized(lock){
+        bridge(wifi).use{a->bridge(mobile).use{b->
+        val nativeTun=synchronized(lock){
             check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
             check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
             val builder=Builder().setSession("NShield private bonding lab").setMtu(1280)
@@ -105,12 +112,13 @@ class BondingLabService:VpnService(){
             val prefs=getSharedPreferences("shield",MODE_PRIVATE)
             AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
                 .forEach{pkg->try{builder.addDisallowedApplication(pkg)}catch(_:android.content.pm.PackageManager.NameNotFoundException){}}
-            own(builder.establish()?:error("VPN interface not established"))
+            val tun=own(builder.establish()?:error("VPN interface not established"))
+            // Duplicate while the owner is protected by the lock.
+            ParcelFileDescriptor.dup(tun.fileDescriptor)
         }
-        // Keep Java descriptor owners open until Rust duplicates/returns; Stop
-        // shuts the bridge sockets first, then releases the TUN owner.
-        val nativeTun=ParcelFileDescriptor.dup(tun.fileDescriptor)
-        try{
+        // Native-side descriptors are not in the asynchronous resource list:
+        // the worker alone closes them, after synchronous JNI returns.
+        nativeTun.use{
             check(!stopping)
             ShieldState.status.value="Bonding lab active"
             ShieldState.log("Bonding lab: authenticated Wi-Fi and mobile TLS lanes, private route only")
@@ -118,38 +126,58 @@ class BondingLabService:VpnService(){
             val mobileWeight=(cm.getNetworkCapabilities(links.second)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
             val result=NativeCore.runBonding(nativeTun.fd,a.fd,b.fd,wifiWeight,mobileWeight)
             if(!stopping)ShieldState.notice.value="Bonding lab transport ended ("+result+")."
-        }finally{nativeTun.close();a.close();b.close()}
+        }
+        }}
     }
-    private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext):SSLSocket{
+    private class SecureLane(val raw:Socket,val tls:SSLSocket):Closeable{
+        private val closed=java.util.concurrent.atomic.AtomicBoolean(false)
+        override fun close(){
+            if(closed.compareAndSet(false,true)){
+                runCatching{raw.close()}
+                runCatching{tls.close()}
+            }
+        }
+    }
+    private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext):SecureLane{
         val raw=own(Socket())
         check(protect(raw))
         network.bindSocket(raw)
         raw.connect(InetSocketAddress(address,port),8_000)
-        val socket=own(context.socketFactory.createSocket(raw,host,port,true) as SSLSocket)
+        val socket=context.socketFactory.createSocket(raw,host,port,true) as SSLSocket
+        val lane=own(SecureLane(raw,socket))
         socket.soTimeout=8_000
         socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.3"||it=="TLSv1.2"}.toTypedArray()
         socket.sslParameters=socket.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
         socket.startHandshake()
         check(socket.session.localCertificates?.isNotEmpty()==true)
         socket.soTimeout=0
-        return socket
+        return lane
     }
-    private fun bridge(tls:SSLSocket):ParcelFileDescriptor{
+    private fun bridge(lane:SecureLane):ParcelFileDescriptor{
         val pair=ParcelFileDescriptor.createSocketPair()
-        val native=pair[0];val bridge=own(pair[1])
+        val native=pair[0]
+        val bridge=try{own(pair[1])}catch(e:Exception){native.close();throw e}
+        val tls=lane.tls
         // Stop uses shutdown to wake both directions even while duplicated file
         // descriptors are held by the stream readers and writers.
+        val closed=java.util.concurrent.atomic.AtomicBoolean(false)
         val closeLane=Closeable{
-            runCatching{Os.shutdown(bridge.fileDescriptor,OsConstants.SHUT_RDWR)}
-            runCatching{tls.close()}
-            runCatching{bridge.close()}
+            if(closed.compareAndSet(false,true)){
+                runCatching{Os.shutdown(bridge.fileDescriptor,OsConstants.SHUT_RDWR)}
+                lane.close()
+                runCatching{bridge.close()}
+            }
         }
-        own(closeLane)
         try{
-            val reader=ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor))
-            val writer=ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor))
-            scope.launch{try{reader.use{it.copyTo(tls.outputStream,16384)}}catch(_:Exception){}finally{closeLane.close()}}
-            scope.launch{try{writer.use{tls.inputStream.copyTo(it,16384)}}catch(_:Exception){}finally{closeLane.close()}}
+            own(closeLane)
+            scope.launch{
+                try{ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{it.copyTo(tls.outputStream,16384)}}
+                catch(_:Exception){}finally{closeLane.close()}
+            }
+            scope.launch{
+                try{ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{tls.inputStream.copyTo(it,16384)}}
+                catch(_:Exception){}finally{closeLane.close()}
+            }
             return native
         }catch(e:Exception){native.close();closeLane.close();throw e}
     }
