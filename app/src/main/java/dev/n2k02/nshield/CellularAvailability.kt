@@ -1,5 +1,6 @@
 package dev.n2k02.nshield
 
+import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -58,7 +59,12 @@ internal object CellularAvailability{
             else pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
         if(!hardware)return classify(0,observed,-1,IntArray(0))
         val tm=c.getSystemService(TelephonyManager::class.java)?:return classify(1,observed,-1,IntArray(0))
-        val data=runCatching{if(tm.isDataEnabled)1 else 0}.getOrDefault(-1)
+        // Only the already declared normal network-state permission is used.
+        // Revocation/OEM restrictions remain unknown rather than assuming data enabled.
+        val data=if(c.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE)!=PackageManager.PERMISSION_GRANTED)-1
+            else try{if(tm.isDataEnabled)1 else 0}
+            catch(_:SecurityException){-1}
+            catch(_:UnsupportedOperationException){-1}
         val count=runCatching{if(Build.VERSION.SDK_INT>=30)tm.activeModemCount else tm.phoneCount}.getOrDefault(0)
         val slots=if(count in 1..4)IntArray(count){slot->
             when(runCatching{tm.getSimState(slot)}.getOrDefault(TelephonyManager.SIM_STATE_UNKNOWN)){
