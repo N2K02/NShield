@@ -96,7 +96,14 @@ fn tun()->Result<File>{
 async fn bridge(mut tls:TlsStream<tokio::net::TcpStream>,local:UnixStream)->Result<()>{
     local.set_nonblocking(true)?;
     let mut local=AsyncUnix::from_std(local)?;
-    tokio::io::copy_bidirectional(&mut tls,&mut local).await?;
+    let (mut tr,mut tw)=tokio::io::split(&mut tls);
+    let (mut lr,mut lw)=local.split();
+    // Any lane EOF or error closes both directions, allowing the surviving
+    // lane to continue and the forwarding worker to exit if both are lost.
+    tokio::select!{
+        result=tokio::io::copy(&mut tr,&mut lw)=>{result?;},
+        result=tokio::io::copy(&mut lr,&mut tw)=>{result?;},
+    }
     Ok(())
 }
 async fn serve(dir:&Path)->Result<()>{
@@ -151,4 +158,46 @@ mod tests{
         assert!(initialize(&dir,"192.0.2.1").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
+    #[tokio::test]
+    async fn generated_identity_authenticates_and_wrong_identity_is_rejected(){
+        use rustls::{ClientConfig,pki_types::ServerName};
+        use tokio::net::TcpStream;
+        use tokio_rustls::TlsConnector;
+        let _=rustls::crypto::ring::default_provider().install_default();
+        let dir=std::env::temp_dir().join(format!("nshield-tls-test-{}-{:?}",std::process::id(),std::thread::current().id()));
+        initialize(&dir,"192.0.2.1").unwrap();
+        let (cfg,expected)=configuration(&dir).unwrap();
+        let profile:serde_json::Value=serde_json::from_slice(&fs::read(dir.join("android.nshield-pairing.json")).unwrap()).unwrap();
+        let ca=CertificateDer::from(STANDARD.decode(profile["ca"].as_str().unwrap()).unwrap());
+        let cert=CertificateDer::from(STANDARD.decode(profile["client_cert"].as_str().unwrap()).unwrap());
+        let key=PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(STANDARD.decode(profile["client_key"].as_str().unwrap()).unwrap()));
+        let mut roots=RootCertStore::empty();roots.add(ca.clone()).unwrap();
+        let client=ClientConfig::builder().with_root_certificates(roots.clone()).with_client_auth_cert(vec![cert,ca],key).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let acceptor=TlsAcceptor::from(cfg.clone());
+        let server=tokio::spawn(async move{
+            let(s,_)=listener.accept().await.unwrap();
+            let tls=acceptor.accept(s).await.unwrap();
+            assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0].as_ref(),expected.as_slice());
+        });
+        let connector=TlsConnector::from(Arc::new(client));
+        let stream=TcpStream::connect(addr).await.unwrap();
+        let _tls=connector.connect(ServerName::try_from("192.0.2.1").unwrap(),stream).await.unwrap();
+        timeout(Duration::from_secs(5),server).await.unwrap().unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let acceptor=TlsAcceptor::from(cfg);
+        let server=tokio::spawn(async move{
+            let(s,_)=listener.accept().await.unwrap();
+            assert!(acceptor.accept(s).await.is_err());
+        });
+        let anonymous=ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let connector=TlsConnector::from(Arc::new(anonymous));
+        let stream=TcpStream::connect(addr).await.unwrap();
+        let _result=connector.connect(ServerName::try_from("192.0.2.1").unwrap(),stream).await;
+        timeout(Duration::from_secs(5),server).await.unwrap().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }

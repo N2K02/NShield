@@ -7,7 +7,17 @@ certificate for a reachable IPv4 address or DNS name, and one authorized client
 identity. The CA signing key is not saved. Credentials expire after one year;
 rotate by creating a new directory and re-pairing.
 
-On a reachable Linux host (an existing computer, Raspberry Pi, or Linux VM):
+On a reachable Linux host (an existing computer, Raspberry Pi, or Linux VM), the convenience script builds the relay, creates credentials and configures only the private TUN automatically:
+
+    bash scripts/run-selfhost-relay.sh
+
+If the machine is behind a router and has no directly assigned public IPv4, supply its reachable address once:
+
+    bash scripts/run-selfhost-relay.sh YOUR_REACHABLE_IPV4_OR_DNS
+
+The script requires Rust, iproute2, Python 3 and sudo for the one-time private TUN setup. It does not change the firewall, NAT or default route. Subsequent starts reuse relay-state.
+
+Manual alternative:
 
     cargo build --release --manifest-path relay/Cargo.toml
     relay/target/release/nshield-selfhost init relay-state YOUR_REACHABLE_IPV4_OR_DNS

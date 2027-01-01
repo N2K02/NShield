@@ -24,6 +24,7 @@ internal data class BondingConfig(val host:String,val alias:String){
         }
         fun usableAddress(address:java.net.InetAddress):Boolean{
             if(address.isAnyLocalAddress||address.isLoopbackAddress||address.isMulticastAddress||address.isLinkLocalAddress)return false
+            if(address is java.net.Inet4Address){val first=address.address[0].toInt() and 255;if(first==0||first>=224)return false}
             return address.hostAddress!="10.77.0.1"&&address.hostAddress!="10.77.0.2"
         }
         /** Bounded connection attempts without changing the user's settings. */
