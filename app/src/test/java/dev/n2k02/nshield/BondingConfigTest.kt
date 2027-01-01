@@ -1,15 +1,24 @@
 package dev.n2k02.nshield
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.InetAddress
 class BondingConfigTest {
-    @Test fun validRelay(){
-        val c=BondingConfig.parse("Relay.Example.org","192.0.2.5","8443","8444","client")!!
-        assertEquals("relay.example.org",c.host);assertArrayEquals(byteArrayOf(192.toByte(),0,2,5),c.addressBytes())
+    @Test fun validRelayAndAutomaticDefaults(){
+        val c=BondingConfig.parse("Relay.Example.org","client")!!
+        assertEquals("relay.example.org",c.host)
+        assertEquals(8443,c.wifiPort);assertEquals(8444,c.mobilePort)
     }
-    @Test fun rejectsInvalidIdentityAddressPortsAndAlias(){
-        fun parse(h:String="relay.example.org",ip:String="192.0.2.5",w:String="8443",m:String="8444",a:String="client")=BondingConfig.parse(h,ip,w,m,a)
-        for(h in listOf("https://relay.example.org","*.example.org","192.0.2.5","a..org","-a.org"))assertNull(parse(h=h))
-        for(ip in listOf("10.77.0.1","10.77.0.2","127.0.0.1","0.0.0.0","224.1.1.1","192.0.2.256","192.000.2.5","relay.example.org","::1"))assertNull(parse(ip=ip))
-        assertNull(parse(w="0"));assertNull(parse(m="65536"));assertNull(parse(m="8443"));assertNull(parse(a=" "))
+    @Test fun rejectsInvalidIdentityAndAlias(){
+        for(h in listOf("https://relay.example.org","*.example.org","192.0.2.5","a..org","-a.org","localhost"))assertNull(BondingConfig.parse(h,"client"))
+        assertNull(BondingConfig.parse("relay.example.org"," "))
+    }
+    @Test fun filtersUnsafeResolvedAddresses(){
+        for(ip in listOf("10.77.0.1","10.77.0.2","127.0.0.1","0.0.0.0","224.1.1.1","169.254.1.1","::1","::"))assertFalse(BondingConfig.usableAddress(InetAddress.getByName(ip)))
+        assertTrue(BondingConfig.usableAddress(InetAddress.getByName("192.0.2.5")))
+        assertTrue(BondingConfig.usableAddress(InetAddress.getByName("2001:db8::5")))
+    }
+    @Test fun boundedBackoff(){
+        assertEquals(listOf(1000L,2000L,4000L,null), (0..3).map(BondingConfig::retryDelayMs))
+        assertNull(BondingConfig.retryDelayMs(-1))
     }
 }

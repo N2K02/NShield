@@ -48,7 +48,7 @@ class BondingLabService:VpnService(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action=="stop"){closeResources();job?.cancel();stopSelf();return START_NOT_STICKY}
         if(job!=null)return START_NOT_STICKY
-        val config=BondingConfig.parse(intent?.getStringExtra("host").orEmpty(),intent?.getStringExtra("ip").orEmpty(),intent?.getStringExtra("wifiPort").orEmpty(),intent?.getStringExtra("mobilePort").orEmpty(),intent?.getStringExtra("alias").orEmpty())
+        val config=BondingConfig.parse(intent?.getStringExtra("host").orEmpty(),intent?.getStringExtra("alias").orEmpty())
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("bonding_lab","Bonding lab",NotificationManager.IMPORTANCE_LOW))
         val stop=PendingIntent.getService(this,19,Intent(this,BondingLabService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -100,9 +100,8 @@ class BondingLabService:VpnService(){
         val key=KeyChain.getPrivateKey(this,config.alias)?:error("client certificate key unavailable")
         val chain=KeyChain.getCertificateChain(this,config.alias)?.takeIf{it.isNotEmpty()}?:error("client certificate unavailable")
         val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),null,null)}
-        val address=InetAddress.getByAddress(config.addressBytes())
-        val wifi=connect(links.first,address,config.host,config.wifiPort,tls)
-        val mobile=connect(links.second,address,config.host,config.mobilePort,tls)
+        val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls)
+        val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls)
         bridge(wifi,0).use{a->bridge(mobile,1).use{b->
         val nativeTun=synchronized(lock){
             check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
@@ -158,13 +157,43 @@ class BondingLabService:VpnService(){
             }
         }
     }
+    // Resolve using the intended physical network, never the default VPN DNS.
+    // Retry transient reachability failures; authentication failure is terminal.
+    private suspend fun connectAutomatically(network:Network,host:String,port:Int,context:SSLContext):SecureLane{
+        var attempt=0
+        while(true){
+            currentCoroutineContext().ensureActive()
+            check(!stopping)
+            try{
+                val addresses=network.getAllByName(host).filter(BondingConfig::usableAddress).distinct().take(4)
+                if(addresses.isEmpty())throw java.net.UnknownHostException()
+                var failure:java.io.IOException?=null
+                for(address in addresses){
+                    currentCoroutineContext().ensureActive()
+                    check(!stopping)
+                    try{return connect(network,address,host,port,context)}
+                    catch(e:SSLException){throw e}
+                    catch(e:java.io.IOException){failure=e}
+                }
+                throw failure?:java.io.IOException("relay unavailable")
+            }catch(e:SSLException){throw e}
+            catch(e:java.io.IOException){
+                val backoff=BondingConfig.retryDelayMs(attempt++)?:throw e
+                ShieldState.status.value="Connecting relay automatically"
+                delay(backoff)
+            }
+        }
+    }
     private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext):SecureLane{
         val raw=own(Socket())
+        var secure:SecureLane?=null
+        try{
         check(protect(raw))
         network.bindSocket(raw)
         raw.connect(InetSocketAddress(address,port),8_000)
         val socket=context.socketFactory.createSocket(raw,host,port,true) as SSLSocket
         val lane=own(SecureLane(raw,socket))
+        secure=lane
         socket.soTimeout=8_000
         socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.3"||it=="TLSv1.2"}.toTypedArray()
         socket.sslParameters=socket.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
@@ -172,6 +201,11 @@ class BondingLabService:VpnService(){
         check(socket.session.localCertificates?.isNotEmpty()==true)
         socket.soTimeout=0
         return lane
+        }catch(e:Exception){
+            runCatching{secure?.close()?:raw.close()}
+            synchronized(lock){resources.remove(raw);secure?.let{resources.remove(it)}}
+            throw e
+        }
     }
     private fun bridge(lane:SecureLane,index:Int):ParcelFileDescriptor{
         val pair=ParcelFileDescriptor.createSocketPair()

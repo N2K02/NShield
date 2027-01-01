@@ -99,9 +99,25 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertIn('"Network diagnostics"->NetworkDiagnosticsPage(permission,busy)', navigation)
         self.assertIn('if(page=="Settings")"Home" else "Settings"', navigation)
 
-    def test_local_rust_engine_no_external_sdk_or_vpn(self):
+    def test_native_engine_isolated_from_opt_in_bonding_vpn(self):
         src = ROOT / 'app/src/main'
-        self.assertNotIn('BIND_VPN_SERVICE', (src / 'AndroidManifest.xml').read_text())
+        import xml.etree.ElementTree as ET
+        manifest = ET.parse(src / 'AndroidManifest.xml').getroot()
+        android = '{http://schemas.android.com/apk/res/android}'
+        vpn = [s for s in manifest.findall('application/service')
+               if s.get(android + 'permission') == 'android.permission.BIND_VPN_SERVICE']
+        self.assertEqual(len(vpn), 1)
+        self.assertEqual(vpn[0].get(android + 'name'), '.BondingLabService')
+        self.assertTrue(any(m.get(android + 'name') == 'android.net.VpnService.SUPPORTS_ALWAYS_ON'
+                            and m.get(android + 'value') == 'false' for m in vpn[0].findall('meta-data')))
+        lab = (src / 'java/dev/n2k02/nshield/BondingLabService.kt').read_text()
+        self.assertIn('.addRoute("10.77.0.1",32)', lab)
+        self.assertNotIn('.addRoute("0.0.0.0",0)', lab)
+        self.assertIn('check(protect(raw))', lab)
+        self.assertIn('network.bindSocket(raw)', lab)
+        self.assertIn('endpointIdentificationAlgorithm="HTTPS"', lab)
+        self.assertIn('prepare(this)!=null', lab)
+        self.assertIn('network.getAllByName(host)', lab)
         self.assertNotIn('mqvpn', (ROOT / 'app/build.gradle.kts').read_text())
         engine = (ROOT / 'native/src/local_engine.rs').read_text()
         self.assertIn('sync_channel(8)', engine)

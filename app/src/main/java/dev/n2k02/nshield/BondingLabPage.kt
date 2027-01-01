@@ -22,11 +22,10 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
     val active by ShieldState.bondingLabActive.collectAsState()
     val status by ShieldState.status.collectAsState()
     val traffic by ShieldState.bondingLabTraffic.collectAsState()
-    var host by rememberSaveable{mutableStateOf("")}
-    var ip by rememberSaveable{mutableStateOf("")}
-    var wifiPort by rememberSaveable{mutableStateOf("8443")}
-    var mobilePort by rememberSaveable{mutableStateOf("8444")}
-    var alias by rememberSaveable{mutableStateOf("")}
+    var saved by remember{mutableStateOf(BondingPreferences.load(context))}
+    var host by rememberSaveable{mutableStateOf(saved?.host.orEmpty())}
+    var alias by rememberSaveable{mutableStateOf(saved?.alias.orEmpty())}
+    var editing by rememberSaveable{mutableStateOf(saved==null)}
     var requested by remember{mutableStateOf<BondingConfig?>(null)}
     fun existingVpn():Boolean{
         val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
@@ -38,8 +37,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
         ShieldState.status.value="Starting bonding lab"
         try{
             context.startForegroundService(Intent(context,BondingLabService::class.java).setAction("start")
-                .putExtra("host",config.host).putExtra("ip",config.ip)
-                .putExtra("wifiPort",config.wifiPort.toString()).putExtra("mobilePort",config.mobilePort.toString()).putExtra("alias",config.alias))
+                .putExtra("host",config.host).putExtra("alias",config.alias))
         }catch(_:Exception){
             ShieldState.bondingLabActive.value=false;ShieldState.status.value="Stopped"
             ShieldState.notice.value="Could not start bonding lab."
@@ -49,37 +47,44 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
         val config=requested;requested=null
         if(result.resultCode==Activity.RESULT_OK&&config!=null)launch(config)
     }
-    val config=BondingConfig.parse(host,ip,wifiPort,mobilePort,alias)
+    val config=BondingConfig.parse(host,alias)
     val canEdit=editable&&requested==null
     Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
         Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text("Private bonding lab",style=MaterialTheme.typography.titleLarge)
-            Text("Experimental Rust packet forwarding over two mutually authenticated TLS lanes. Only 10.77.0.1 is routed through the VPN; normal internet traffic is unchanged. Requires your own configured relay and an Android client certificate.")
-            OutlinedTextField(host,{host=it},Modifier.fillMaxWidth(),enabled=canEdit,singleLine=true,label={Text("Relay TLS hostname")})
-            OutlinedTextField(ip,{ip=it},Modifier.fillMaxWidth(),enabled=canEdit,singleLine=true,label={Text("Relay IPv4 address")})
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedTextField(wifiPort,{wifiPort=it},Modifier.weight(1f),enabled=canEdit,singleLine=true,label={Text("Wi-Fi port")})
-                OutlinedTextField(mobilePort,{mobilePort=it},Modifier.weight(1f),enabled=canEdit,singleLine=true,label={Text("Mobile port")})
+            Text("Automatically discovers the relay address on Wi-Fi and mobile data, chooses transport ports and calculates link weights. One-time setup is needed for your trusted relay.")
+            if(editing){
+                OutlinedTextField(host,{host=it},Modifier.fillMaxWidth(),enabled=canEdit,singleLine=true,label={Text("Relay hostname")})
+                FilledTonalButton(enabled=canEdit&&activity!=null,onClick={
+                    activity?.let{a->KeyChain.choosePrivateKeyAlias(a,{selected->a.runOnUiThread{if(selected!=null)alias=selected}},null,null,null,-1,alias.takeIf{it.isNotEmpty()})}
+                },modifier=Modifier.fillMaxWidth()){Text(if(alias.isBlank())"Choose client certificate" else "Client certificate selected")}
+                Button(enabled=canEdit&&config!=null,onClick={
+                    config?.let{c->
+                        if(BondingPreferences.save(context,c)){saved=c;editing=false}
+                        else ShieldState.notice.value="Could not save relay setup."
+                    }
+                },modifier=Modifier.fillMaxWidth()){Text("Save setup")}
+            }else{
+                Text(saved?.host.orEmpty(),style=MaterialTheme.typography.titleMedium)
+                Text("Relay configured • Automatic network settings",style=MaterialTheme.typography.bodySmall)
+                if(!active)TextButton(enabled=canEdit,onClick={editing=true}){Text("Change relay")}
             }
-            FilledTonalButton(enabled=canEdit&&activity!=null,onClick={
-                activity?.let{a->KeyChain.choosePrivateKeyAlias(a,{selected->a.runOnUiThread{alias=selected.orEmpty()}},null,null,null,-1,alias.takeIf{it.isNotEmpty()})}
-            },modifier=Modifier.fillMaxWidth()){Text(if(alias.isBlank())"Choose client certificate" else "Client certificate selected")}
             if(active){
                 Text(status,style=MaterialTheme.typography.titleMedium)
                 Text("Wi-Fi  ↑ "+TrafficMetrics.bytes(traffic.wifiUp)+"   ↓ "+TrafficMetrics.bytes(traffic.wifiDown))
                 Text("Mobile  ↑ "+TrafficMetrics.bytes(traffic.mobileUp)+"   ↓ "+TrafficMetrics.bytes(traffic.mobileDown))
                 Text("TLS stream bytes, including framing; not physical-link rates or unique application goodput.",style=MaterialTheme.typography.bodySmall)
                 Button(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop bonding lab")}
-            }else{
-                Button(enabled=canEdit&&config!=null,onClick={
+            }else if(!editing){
+                Button(enabled=canEdit&&saved!=null,onClick={
                     if(existingVpn()){ShieldState.notice.value="Stop the existing VPN before starting the bonding lab."}
-                    else config?.let{c->
+                    else saved?.let{c->
                         val intent=VpnService.prepare(context)
                         if(intent==null)launch(c) else{requested=c;consent.launch(intent)}
                     }
                 },modifier=Modifier.fillMaxWidth()){Text("Start private test tunnel")}
             }
-            Text("No default route, no automatic activation, no speed guarantee. Test the private relay address with an eligible external app.",style=MaterialTheme.typography.bodySmall)
+            Text("Private test route only. The normal Home accelerator remains automatic and does not require a relay. No internet-wide VPN is enabled.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

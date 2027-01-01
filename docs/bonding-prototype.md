@@ -105,8 +105,12 @@ No code from these projects is embedded by this increment.
 
 ## Android private-route lab (second increment)
 
-Settings > Bonding lab accepts the relay DNS certificate identity, numeric IPv4
-address, two distinct TLS ports, and an Android KeyChain client certificate.
+Settings > Bonding lab accepts only the relay DNS certificate identity and an
+Android KeyChain client certificate alias, saved once in private preferences.
+Each physical Network resolves the hostname independently; the app selects
+usable addresses, uses fixed Wi-Fi/mobile ports 8443/8444, and retries transient
+connection failures with bounded exponential backoff. TLS authentication
+failures are not retried. No private key is stored in preferences.
 It requires explicit VPN consent, an idle native accelerator and no existing
 VPN. Only 10.77.0.1/32 is routed to the TUN, with 10.77.0.2/32 as the device
 address. IPv6 is permitted outside the tunnel; app opt-outs and NShield itself
@@ -165,3 +169,5 @@ References: https://developer.android.com/reference/android/net/VpnService.Build
 and https://www.stunnel.org/auth.html.
 
 The Android lab displays each TLS lane's successful plaintext stream bytes in both directions, including frame headers. Counters reset per session and are not unique application goodput, physical interface counters or proof of aggregate speed. No packet content or relay hostname is logged.
+
+Automatic setup does not discover or trust an arbitrary relay. Home Start remains the normal system accelerator; the configured private-route lab is explicitly started separately until internet-wide forwarding is validated. Retry is for initial lane setup, not in-session path reattachment.

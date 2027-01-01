@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup{
                                 SettingsTile(Icons.Rounded.Apps,"App connections","${excluded.size} opted out",{page="App connections"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
-                                SettingsTile(Icons.Rounded.Speed,"Bonding lab","Authenticated private test tunnel",{page="Bonding lab"})
+                                SettingsTile(Icons.Rounded.Speed,"Bonding lab","Optional one-time relay setup",{page="Bonding lab"})
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
