@@ -1,0 +1,172 @@
+package dev.n2k02.nshield
+
+import android.app.*
+import android.content.Intent
+import android.net.*
+import android.os.*
+import android.security.KeyChain
+import android.system.Os
+import android.system.OsConstants
+import kotlinx.coroutines.*
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import javax.net.ssl.*
+
+/** Deliberately narrow: only 10.77.0.1/32 is routed into the lab tunnel.
+ * No default route, DNS interception, or unattended VPN replacement. */
+class BondingLabService:VpnService(){
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val lock=Any()
+    private val resources=mutableListOf<Closeable>()
+    @Volatile private var stopping=false
+    private var job:Job?=null
+    private var ownsState=false
+
+    private fun <T:Closeable> own(value:T):T=synchronized(lock){
+        if(stopping){runCatching{value.close()};throw java.io.IOException("stopping")}
+        resources.add(value);value
+    }
+    private fun closeResources(){
+        val snapshot=synchronized(lock){stopping=true;resources.asReversed().toList().also{resources.clear()}}
+        snapshot.forEach{runCatching{it.close()}}
+    }
+    private val cm get()=getSystemService(ConnectivityManager::class.java)
+    private fun physical(transport:Int):Network?=cm.allNetworks.firstOrNull{n->
+        cm.getNetworkCapabilities(n)?.let{c->c.hasTransport(transport)&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}==true
+    }
+    private fun request(transport:Int){
+        val callback=object:ConnectivityManager.NetworkCallback(){}
+        cm.requestNetwork(NetworkRequest.Builder().addTransportType(transport).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback)
+        own(Closeable{runCatching{cm.unregisterNetworkCallback(callback)}})
+    }
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(intent?.action=="stop"){closeResources();job?.cancel();stopSelf();return START_NOT_STICKY}
+        if(job!=null)return START_NOT_STICKY
+        val config=BondingConfig.parse(intent?.getStringExtra("host").orEmpty(),intent?.getStringExtra("ip").orEmpty(),intent?.getStringExtra("wifiPort").orEmpty(),intent?.getStringExtra("mobilePort").orEmpty(),intent?.getStringExtra("alias").orEmpty())
+        val manager=getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("bonding_lab","Bonding lab",NotificationManager.IMPORTANCE_LOW))
+        val stop=PendingIntent.getService(this,19,Intent(this,BondingLabService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        startForeground(19,Notification.Builder(this,"bonding_lab").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield bonding lab").setContentText("Private test route only").setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
+        if(intent?.action!="start"||config==null||!NativeCore.available||prepare(this)!=null||
+            ShieldState.nativeActive.value||SystemRouting(this).pending||
+            ShieldState.status.value!="Starting bonding lab"||
+            cm.allNetworks.any{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}){
+            if(ShieldState.status.value=="Starting bonding lab"){ShieldState.status.value="Stopped";ShieldState.bondingLabActive.value=false}
+            ShieldState.notice.value="Bonding lab cannot start: check consent, relay setup and existing VPN."
+            stopSelf();return START_NOT_STICKY
+        }
+        ownsState=true
+        job=scope.launch{
+            try{runLab(config)}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){if(!stopping)ShieldState.notice.value="Bonding lab stopped: "+e.javaClass.simpleName}
+            finally{
+                closeResources()
+                withContext(NonCancellable+Dispatchers.Main){
+                    ShieldState.bondingLabActive.value=false
+                    ShieldState.status.value="Stopped"
+                    ShieldState.log("Bonding lab cleanup complete")
+                    stopSelf()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+    private suspend fun runLab(config:BondingConfig){
+        request(NetworkCapabilities.TRANSPORT_WIFI);request(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val links=withTimeout(25_000){
+            while(true){
+                val w=physical(NetworkCapabilities.TRANSPORT_WIFI)
+                val m=physical(NetworkCapabilities.TRANSPORT_CELLULAR)
+                if(w!=null&&m!=null&&w!=m)return@withTimeout w to m
+                delay(250)
+            }
+            @Suppress("UNREACHABLE_CODE") error("links")
+        }
+        val key=KeyChain.getPrivateKey(this,config.alias)?:error("client certificate key unavailable")
+        val chain=KeyChain.getCertificateChain(this,config.alias)?.takeIf{it.isNotEmpty()}?:error("client certificate unavailable")
+        val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),null,null)}
+        val address=InetAddress.getByAddress(config.addressBytes())
+        val wifi=connect(links.first,address,config.host,config.wifiPort,tls)
+        val mobile=connect(links.second,address,config.host,config.mobilePort,tls)
+        val a=bridge(wifi);val b=bridge(mobile)
+        val tun=synchronized(lock){
+            check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
+            check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
+            val builder=Builder().setSession("NShield private bonding lab").setMtu(1280)
+                .setBlocking(false).addAddress("10.77.0.2",32).addRoute("10.77.0.1",32)
+                .allowFamily(OsConstants.AF_INET6).setUnderlyingNetworks(arrayOf(links.first,links.second))
+                .addDisallowedApplication(packageName)
+            val prefs=getSharedPreferences("shield",MODE_PRIVATE)
+            AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
+                .forEach{pkg->try{builder.addDisallowedApplication(pkg)}catch(_:android.content.pm.PackageManager.NameNotFoundException){}}
+            own(builder.establish()?:error("VPN interface not established"))
+        }
+        // Keep Java descriptor owners open until Rust duplicates/returns; Stop
+        // shuts the bridge sockets first, then releases the TUN owner.
+        val nativeTun=ParcelFileDescriptor.dup(tun.fileDescriptor)
+        try{
+            check(!stopping)
+            ShieldState.status.value="Bonding lab active"
+            ShieldState.log("Bonding lab: authenticated Wi-Fi and mobile TLS lanes, private route only")
+            val wifiWeight=(cm.getNetworkCapabilities(links.first)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
+            val mobileWeight=(cm.getNetworkCapabilities(links.second)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
+            val result=NativeCore.runBonding(nativeTun.fd,a.fd,b.fd,wifiWeight,mobileWeight)
+            if(!stopping)ShieldState.notice.value="Bonding lab transport ended ("+result+")."
+        }finally{nativeTun.close();a.close();b.close()}
+    }
+    private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext):SSLSocket{
+        val raw=own(Socket())
+        check(protect(raw))
+        network.bindSocket(raw)
+        raw.connect(InetSocketAddress(address,port),8_000)
+        val socket=own(context.socketFactory.createSocket(raw,host,port,true) as SSLSocket)
+        socket.soTimeout=8_000
+        socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.3"||it=="TLSv1.2"}.toTypedArray()
+        socket.sslParameters=socket.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+        socket.startHandshake()
+        check(socket.session.localCertificates?.isNotEmpty()==true)
+        socket.soTimeout=0
+        return socket
+    }
+    private fun bridge(tls:SSLSocket):ParcelFileDescriptor{
+        val pair=ParcelFileDescriptor.createSocketPair()
+        val native=pair[0];val bridge=own(pair[1])
+        // Stop uses shutdown to wake both directions even while duplicated file
+        // descriptors are held by the stream readers and writers.
+        val closeLane=Closeable{
+            runCatching{Os.shutdown(bridge.fileDescriptor,OsConstants.SHUT_RDWR)}
+            runCatching{tls.close()}
+            runCatching{bridge.close()}
+        }
+        own(closeLane)
+        try{
+            val reader=ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor))
+            val writer=ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor))
+            scope.launch{try{reader.use{it.copyTo(tls.outputStream,16384)}}catch(_:Exception){}finally{closeLane.close()}}
+            scope.launch{try{writer.use{tls.inputStream.copyTo(it,16384)}}catch(_:Exception){}finally{closeLane.close()}}
+            return native
+        }catch(e:Exception){native.close();closeLane.close();throw e}
+    }
+    override fun onRevoke(){closeResources();job?.cancel();stopSelf();super.onRevoke()}
+    override fun onDestroy(){
+        closeResources();job?.cancel()
+        if(job==null&&ownsState){ShieldState.bondingLabActive.value=false;ShieldState.status.value="Stopped"}
+        scope.cancel()
+        super.onDestroy()
+    }
+    private class ClientIdentity(private val alias:String,private val key:PrivateKey,private val chain:Array<X509Certificate>):X509ExtendedKeyManager(){
+        override fun getClientAliases(keyType:String?,issuers:Array<out Principal>?):Array<String>?=if(keyType!=null&&keyType.startsWith(key.algorithm,true))arrayOf(alias) else null
+        override fun chooseClientAlias(keyType:Array<out String>?,issuers:Array<out Principal>?,socket:Socket?):String?=if(keyType?.any{getClientAliases(it,issuers)!=null}==true)alias else null
+        override fun getServerAliases(keyType:String?,issuers:Array<out Principal>?):Array<String>?=null
+        override fun chooseServerAlias(keyType:String?,issuers:Array<out Principal>?,socket:Socket?):String?=null
+        override fun getCertificateChain(requested:String?):Array<X509Certificate>?=if(requested==alias)chain.clone() else null
+        override fun getPrivateKey(requested:String?):PrivateKey?=if(requested==alias)key else null
+        override fun chooseEngineClientAlias(keyType:Array<out String>?,issuers:Array<out Principal>?,engine:SSLEngine?):String?=chooseClientAlias(keyType,issuers,null)
+    }
+}

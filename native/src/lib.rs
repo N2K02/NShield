@@ -145,3 +145,31 @@ mod binding_tests {
     #[test]
     fn host_does_not_claim_android_binding() { assert_eq!(super::socket_binding_probe(1), -1); }
 }
+
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod bonding;
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_runBonding(
+    _: JNIEnv, _: JClass, tun: i32, wifi: i32, mobile: i32, ww: i32, mw: i32,
+) -> i32 {
+    use std::{fs::File, os::fd::{BorrowedFd, OwnedFd}, os::unix::net::UnixStream};
+    if tun < 0 || wifi < 0 || mobile < 0 || tun == wifi || tun == mobile || wifi == mobile || ww <= 0 || mw <= 0 {
+        return -2;
+    }
+    // Java holds its descriptor owners until this synchronous invocation returns.
+    // Duplicate rather than take ownership, so all Rust error paths close safely.
+    fn duplicate(fd: i32) -> std::io::Result<OwnedFd> {
+        // SAFETY: this internal JNI entry requires live owned Java descriptors.
+        unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+    }
+    let Ok(tun) = duplicate(tun) else { return -3; };
+    let Ok(wifi) = duplicate(wifi) else { return -3; };
+    let Ok(mobile) = duplicate(mobile) else { return -3; };
+    match bonding::forward(File::from(tun), [UnixStream::from(wifi), UnixStream::from(mobile)], [ww as u32, mw as u32]) {
+        Ok(()) => 0,
+        Err(_) => -4,
+    }
+}

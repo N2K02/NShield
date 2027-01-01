@@ -4,6 +4,7 @@ object ShieldState {
     internal val frameworkAudit = MutableStateFlow(RoutingAuditResult.NOT_CHECKED)
     internal val routePlan = MutableStateFlow<RoutePlan?>(null)
     internal val linkActivity = MutableStateFlow(LinkActivity("Waiting for traffic",false))
+    val bondingLabActive = MutableStateFlow(false)
     val nativeActive = MutableStateFlow(false)
     internal val nativeWifi = MutableStateFlow<InterfaceTraffic?>(null)
     internal val nativeMobile = MutableStateFlow<InterfaceTraffic?>(null)

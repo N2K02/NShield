@@ -100,3 +100,65 @@ References: https://github.com/mqvpn/mqvpn (architecture, hybrid TCP streams);
 https://github.com/Tencent/tquic (Rust Multipath QUIC candidate);
 https://developer.android.com/ndk/reference/group/networking (socket binding).
 No code from these projects is embedded by this increment.
+
+
+## Android private-route lab (second increment)
+
+Settings > Bonding lab accepts the relay DNS certificate identity, numeric IPv4
+address, two distinct TLS ports, and an Android KeyChain client certificate.
+It requires explicit VPN consent, an idle native accelerator and no existing
+VPN. Only 10.77.0.1/32 is routed to the TUN, with 10.77.0.2/32 as the device
+address. IPv6 is permitted outside the tunnel; app opt-outs and NShield itself
+are excluded. No DNS or default route is installed. The platform TLS sockets
+are protected from VPN recursion and individually bound to the validated Wi-Fi
+and cellular networks before connect. TLS 1.2/1.3, normal platform trust and
+HTTPS hostname verification are mandatory; the selected client certificate
+must be presented. Rust owns the shared forwarding loop; local Unix socket
+pairs bridge encrypted platform streams into it. Stop closes transports and
+the TUN, and never applies or changes Shizuku routing policy. No credentials
+or endpoint defaults are embedded.
+
+For a dedicated trusted lab server, keep the existing Rust relay listen
+command, with server TUN address 10.77.0.1 and a route to 10.77.0.2. Configure
+a TLS terminator with two dedicated ports, each forwarding to its matching
+private Unix socket (for example stunnel, consult its installed version's
+manual for Unix socket support). Use a certificate for the configured host
+trusted by Android's platform trust store and require a pinned client
+certificate or dedicated private client CA on both listeners. Restrict both
+ports to your test clients and allow only one paired session; this framing
+protocol has no multi-client session negotiation. Never expose the plain
+Unix socket or disable certificate verification.
+
+Illustrative stunnel configuration (replace paths and use restricted service
+account, verify configuration and permissions before deployment):
+
+    [wifi]
+    accept = 8443
+    connect = /home/nshield/run/wifi.sock
+    cert = /secure/server-chain.pem
+    key = /secure/server-key.pem
+    CAfile = /secure/authorized-client.pem
+    verifyPeer = yes
+    requireCert = yes
+
+    [mobile]
+    accept = 8444
+    connect = /home/nshield/run/mobile.sock
+    cert = /secure/server-chain.pem
+    key = /secure/server-key.pem
+    CAfile = /secure/authorized-client.pem
+    verifyPeer = yes
+    requireCert = yes
+
+Install the matching client identity through Android's certificate settings,
+select it in NShield, start the lab, and use a non-excluded test application
+to reach the private relay address. Compare single-flow traffic, both
+interfaces, and removal of each physical network. Stop or Quit and verify
+the VPN disappears and ordinary internet access remains intact.
+Do not enable internet-wide routing until the paired lane handshake,
+per-flow metrics, end-to-end throughput, reconnect, security and Android
+lifecycle gates are validated. This carrier is two TLS/TCP streams, not
+Multipath QUIC or TCP Boost.
+
+References: https://developer.android.com/reference/android/net/VpnService.Builder
+and https://www.stunnel.org/auth.html.
