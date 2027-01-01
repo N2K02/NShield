@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod distribution;
 mod adaptive;
+mod calibration;
 use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
@@ -51,4 +52,12 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeWeighted(env:
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_feedbackWeight(_:JNIEnv,_:JClass,wifi:i64,mobile:i64,intervals:i32,wifi_weight:i32,mobile_weight:i32)->i32{
     adaptive::feedback(wifi,mobile,intervals,wifi_weight,mobile_weight)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_calibratedWeights(env:JNIEnv,_:JClass,wifi_solo:i32,mobile_solo:i32,wifi_parallel:i32,mobile_parallel:i32)->jni::sys::jintArray{
+    let Some(weights)=calibration::weights(wifi_solo,mobile_solo,wifi_parallel,mobile_parallel)else{return null_mut()};
+    let Ok(out)=env.new_int_array(2)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&weights).is_err(){return null_mut();}
+    out.into_raw()
 }

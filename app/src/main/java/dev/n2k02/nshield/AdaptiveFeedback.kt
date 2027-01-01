@@ -36,8 +36,13 @@ internal class FeedbackStore(context:Context){
     }
 }
 internal object MultipathCapability{
-    fun status():String=runCatching{
-        val value=java.io.File("/proc/sys/net/mptcp/enabled").bufferedReader().use{it.readLine()?.trim()}
-        when(value){"1"->"kernel flag enabled; socket and endpoint support unverified";"0"->"kernel flag disabled";else->"kernel flag unknown"}
-    }.getOrDefault("kernel flag unavailable")
+    fun status():String{
+        val flag=runCatching{java.io.File("/proc/sys/net/mptcp/enabled").bufferedReader().use{it.readLine()?.trim()}}.getOrNull()
+        val socket=try{
+            val fd=android.system.Os.socket(android.system.OsConstants.AF_INET,android.system.OsConstants.SOCK_STREAM,262)
+            try{"socket creation supported"}finally{runCatching{android.system.Os.close(fd)}}
+        }catch(e:android.system.ErrnoException){"socket rejected errno="+e.errno}
+        catch(_:Exception){"socket capability unknown"}
+        return "kernel flag="+(flag?.takeIf{it=="0"||it=="1"}?:"unknown")+"; "+socket+"; subflows and endpoint unverified"
+    }
 }

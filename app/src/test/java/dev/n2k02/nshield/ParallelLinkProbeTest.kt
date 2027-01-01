@@ -1,0 +1,9 @@
+package dev.n2k02.nshield
+import org.junit.Assert.*
+import org.junit.Test
+class ParallelLinkProbeTest{
+ private val r=TransferReading(2L*1024*1024,1000)
+ private val c=LinkCalibration(1,2,1000,r,r,ParallelReading(r,r,1000))
+ @Test fun parallelMakespan(){assertEquals(16777,r.kbps);assertEquals(33554,c.parallel.combinedKbps);assertEquals(0,TransferReading(10,0).kbps)}
+ @Test fun freshMatchingNetworks(){assertTrue(c.usable(1,2,2000));assertFalse(c.usable(1,3,2000));assertFalse(c.usable(1,2,1000+16*60_000));assertFalse(c.usable(1,2,999));assertFalse(c.copy(mobileSolo=TransferReading(1,1000)).usable(1,2,2000))}
+}

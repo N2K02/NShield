@@ -42,7 +42,8 @@ object PrivilegeAudit {
     const val WRITE="android.permission.WRITE_SECURE_SETTINGS"
     private val names=listOf(WRITE,"android.permission.NETWORK_SETTINGS",
         "android.permission.CONNECTIVITY_INTERNAL","android.permission.MANAGE_NETWORK_POLICY",
-        "android.permission.NETWORK_STACK","android.permission.DUMP")
+        "android.permission.NETWORK_STACK","android.permission.DUMP","android.permission.NETWORK_FACTORY",
+        "android.permission.MANAGE_TEST_NETWORKS","android.permission.CREATE_APP_SPECIFIC_NETWORK")
     fun authorized():Boolean=runCatching{Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED}.getOrDefault(false)
     internal fun snapshot(c:Context):PrivilegeState {
         val connection=runCatching{
@@ -126,9 +127,8 @@ class SystemRouting(private val context:Context) {
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 !active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return@synchronized "Connect to validated Wi-Fi first, with no system VPN active."
             val defaultBefore=cm.activeNetwork
-            val cell=cm.allNetworks.mapNotNull{cm.getNetworkCapabilities(it)}
-                .filter{it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)}
-                .maxOfOrNull{it.linkDownstreamBandwidthKbps}?:0
+            val mobileNetwork=ParallelLinkProbe.mobileNetwork(cm)
+            val cell=mobileNetwork?.let{cm.getNetworkCapabilities(it)?.linkDownstreamBandwidthKbps}?:0
             val pm=context.packageManager
             val packages=pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
                 .map{it.activityInfo.packageName}.distinct().filter{it !in excluded&&it!=context.packageName}
@@ -139,9 +139,12 @@ class SystemRouting(private val context:Context) {
             val fixed=existing.intersect(byUid.keys)
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val demand=UsageDemand.read(context,byUid.keys)
-            val estimate=AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
+            val calibrated=ParallelLinkProbe.recent(defaultBefore,mobileNetwork)?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
+            val estimate=calibrated?.let{AdaptiveCapacity.Estimate(it[0],it[1])}
+                ?:AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
+            ShieldState.log("Capacity source: "+if(calibrated!=null)"recent parallel transfer calibration" else "Android link estimates")
             ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
-            val learned=if(demand!=null)FeedbackStore(context).weight(active.linkDownstreamBandwidthKbps,cell)else 100
+            val learned=if(demand!=null&&calibrated==null)FeedbackStore(context).weight(active.linkDownstreamBandwidthKbps,cell)else 100
             val wifiWeight=FeedbackPolicy.boost(estimate.wifi,learned)
             ShieldState.log("Adaptive policy: next-session Wi-Fi weight="+learned+"%; history="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
