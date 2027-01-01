@@ -46,3 +46,6 @@ The optional lab now accepts a single pairing file from our own [Rust relay](doc
 
 ### Embedded Android relay
 Settings > Relay server starts a first-party Rust mutual-TLS server on this phone's automatically selected IPv4 address. Export one pairing file and import it on the other phone. The initial stock-Android userspace endpoint handles only private ICMP and UDP echo, not arbitrary Internet egress. No Linux host, Shizuku, VPN or root is required on the server phone; both client networks must actually reach it. Home accelerator remains separate. See [embedded relay](docs/embedded-relay.md).
+
+### Experimental internet bonding and QR pairing
+The embedded server now offers authenticated IPv4 TCP/UDP egress through a bounded Rust smoltcp stack. On the client, scan the relay QR (or import a file) and explicitly approve internet bonding once; subsequent Home Start selects it automatically. Both TLS lanes must negotiate `nshield-ipv4/1` before a default route is installed. Private/reserved destinations and IPv6 are intentionally unsupported. This is relay-side split TCP, not client-side TCP Boost, and uses TLS/TCP rather than Multipath QUIC. No speed or seamless migration claim. See [embedded relay](docs/embedded-relay.md).

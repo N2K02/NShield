@@ -29,25 +29,29 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
     val scope=rememberCoroutineScope()
     var importing by remember{mutableStateOf(false)}
     var requested by remember{mutableStateOf<BondingConfig?>(null)}
-    fun existingVpn():Boolean{
-        val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
-        return cm.allNetworks.any{cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true}
-    }
-    fun launch(config:BondingConfig){
-        if(ShieldState.status.value!="Stopped"||SystemRouting(context).pending||existingVpn())return
-        ShieldState.bondingLabActive.value=true
-        ShieldState.status.value="Starting bonding lab"
-        try{
-            context.startForegroundService(Intent(context,BondingLabService::class.java).setAction("start")
-                .putExtra("host",config.host).putExtra("alias",config.alias))
-        }catch(_:Exception){
-            ShieldState.bondingLabActive.value=false;ShieldState.status.value="Stopped"
-            ShieldState.notice.value="Could not start bonding lab."
-        }
+    var requestInternet by remember{mutableStateOf(false)}
+    var approved by remember{mutableStateOf(BondingPreferences.internetApproved(context))}
+    var explainInternet by remember{mutableStateOf(false)}
+    fun launch(config:BondingConfig,internet:Boolean){
+        if(internet&&!BondingPreferences.approveInternet(context,true))return
+        if(BondingLaunch.start(context,config,internet)){approved=BondingPreferences.internetApproved(context)}
+        else ShieldState.notice.value="Unable to start bonding. Check VPN and relay setup."
     }
     val consent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         val config=requested;requested=null
-        if(result.resultCode==Activity.RESULT_OK&&config!=null)launch(config)
+        if(result.resultCode==Activity.RESULT_OK&&config!=null)launch(config,requestInternet)
+    }
+    fun begin(config:BondingConfig,internet:Boolean){
+        if(BondingLaunch.existingVpn(context)){ShieldState.notice.value="Stop the existing VPN first.";return}
+        requestInternet=internet
+        val intent=VpnService.prepare(context)
+        if(intent==null)launch(config,internet)else{requested=config;consent.launch(intent)}
+    }
+    if(explainInternet){
+        AlertDialog(onDismissRequest={explainInternet=false},title={Text("Enable internet bonding?")},
+            text={Text("Eligible IPv4 TCP and UDP traffic will go through your trusted relay. IPv6 and private destinations are blocked in this experimental mode. The relay can observe destination addresses and unencrypted traffic. Home Start will select bonding automatically. Both links must reach the relay.")},
+            confirmButton={TextButton(onClick={explainInternet=false;saved?.let{begin(it,true)}}){Text("Enable and start")}},
+            dismissButton={TextButton(onClick={explainInternet=false}){Text("Cancel")}})
     }
     val canEdit=editable&&requested==null&&!importing
     val scan=rememberLauncherForActivityResult(ScanContract()){result->
@@ -60,6 +64,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                         val raw=PairingQr.decode(value)
                         try{raw.inputStream().use{BondingPreferences.importProfile(context,it)}}finally{raw.fill(0)}
                     }
+                    approved=false
                     ShieldState.notice.value="Relay paired."
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){ShieldState.notice.value="Invalid nShield pairing QR."}
@@ -75,6 +80,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                     saved=withContext(Dispatchers.IO){
                         context.contentResolver.openInputStream(uri)?.use{BondingPreferences.importProfile(context,it)}?:error("File unavailable")
                     }
+                    approved=false
                     ShieldState.notice.value="Relay paired. Delete the original secret pairing file."
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){ShieldState.notice.value="Invalid or unavailable nShield pairing file."}
@@ -92,7 +98,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                 FilledTonalButton(enabled=canEdit,onClick={importProfile.launch(arrayOf("application/json","application/octet-stream","text/plain"))},modifier=Modifier.fillMaxWidth()){
                     Text(if(importing)"Pairing…" else if(saved==null)"Import pairing file" else "Replace relay pairing")
                 }
-                if(saved!=null)TextButton(enabled=canEdit,onClick={if(BondingPreferences.clear(context))saved=null}){Text("Forget relay")}
+                if(saved!=null)TextButton(enabled=canEdit,onClick={if(BondingPreferences.clear(context)){saved=null;approved=false}}){Text("Forget relay")}
             }
             if(active){
                 Text(status,style=MaterialTheme.typography.titleMedium)
@@ -101,15 +107,13 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                 Text("TLS stream bytes, including framing; not physical-link rates or unique application goodput.",style=MaterialTheme.typography.bodySmall)
                 Button(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop bonding lab")}
             }else if(saved!=null){
-                Button(enabled=canEdit&&saved!=null,onClick={
-                    if(existingVpn()){ShieldState.notice.value="Stop the existing VPN before starting the bonding lab."}
-                    else saved?.let{c->
-                        val intent=VpnService.prepare(context)
-                        if(intent==null)launch(c) else{requested=c;consent.launch(intent)}
-                    }
-                },modifier=Modifier.fillMaxWidth()){Text("Start private test tunnel")}
+                Button(enabled=canEdit&&android.os.Build.VERSION.SDK_INT>=29,onClick={
+                    if(approved)saved?.let{begin(it,true)}else explainInternet=true
+                },modifier=Modifier.fillMaxWidth()){Text("Start internet bonding")}
+                FilledTonalButton(enabled=canEdit,onClick={saved?.let{begin(it,false)}},modifier=Modifier.fillMaxWidth()){Text("Test relay only")}
+                if(approved)TextButton(enabled=canEdit,onClick={if(BondingPreferences.approveInternet(context,false))approved=false}){Text("Use system accelerator on Home")}
             }
-            Text("Private test route only. Home Start needs no relay. A reachable second device running our Rust relay is required for bonding.",style=MaterialTheme.typography.bodySmall)
+            Text("Internet mode is experimental IPv4 TCP/UDP forwarding. A reachable relay is required. With no approved relay, Home Start uses the system accelerator.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -64,7 +64,7 @@ internal object BondingPreferences {
                 KeyProtection.Builder(KeyProperties.PURPOSE_SIGN)
                     .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512).build())
             check(prefs(context).edit().putString("host",host).putString("alias",alias)
-                .putString("ca",Base64.encodeToString(ca.encoded,Base64.NO_WRAP)).commit())
+                .putString("ca",Base64.encodeToString(ca.encoded,Base64.NO_WRAP)).putBoolean("internetApproved",false).commit())
         }catch(e:Exception){runCatching{ks.deleteEntry(alias)};throw e}
         if(old!=null)runCatching{ks.deleteEntry(old)}
         return BondingConfig(host,alias)
@@ -81,6 +81,8 @@ internal object BondingPreferences {
         val managers=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply{init(trust)}.trustManagers
         return Triple(key,chain,managers)
     }
+    fun internetApproved(context:Context)=load(context)!=null&&prefs(context).getBoolean("internetApproved",false)
+    fun approveInternet(context:Context,approved:Boolean)=prefs(context).edit().putBoolean("internetApproved",approved).commit()
     fun clear(context:Context):Boolean{
         val old=load(context)?.alias
         if(!prefs(context).edit().clear().commit())return false

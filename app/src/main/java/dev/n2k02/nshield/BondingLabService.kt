@@ -48,11 +48,12 @@ class BondingLabService:VpnService(){
         if(intent?.action=="stop"){closeResources();job?.cancel();stopSelf();return START_NOT_STICKY}
         if(job!=null)return START_NOT_STICKY
         val config=BondingPreferences.load(this)?.takeIf{it.host==intent?.getStringExtra("host")&&it.alias==intent?.getStringExtra("alias")}
+        val internet=intent?.getBooleanExtra("internet",false)==true
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("bonding_lab","Bonding lab",NotificationManager.IMPORTANCE_LOW))
         val stop=PendingIntent.getService(this,19,Intent(this,BondingLabService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        startForeground(19,Notification.Builder(this,"bonding_lab").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield bonding lab").setContentText("Private test route only").setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
-        if(intent?.action!="start"||config==null||!NativeCore.available||prepare(this)!=null||
+        startForeground(19,Notification.Builder(this,"bonding_lab").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield bonding lab").setContentText(if(internet)"Experimental IPv4 internet forwarding" else "Private test route only").setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
+        if(intent?.action!="start"||config==null||!NativeCore.available||prepare(this)!=null||(internet&&android.os.Build.VERSION.SDK_INT<29)||
             ShieldState.nativeActive.value||SystemRouting(this).pending||
             ShieldState.status.value!="Starting bonding lab"||
             cm.allNetworks.any{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}){
@@ -63,9 +64,9 @@ class BondingLabService:VpnService(){
         ownsState=true
         ShieldState.bondingLabTraffic.value=BondingLabTraffic()
         job=scope.launch{
-            try{runLab(config)}
+            try{runLab(config,internet)}
             catch(e:CancellationException){throw e}
-            catch(e:Exception){if(!stopping)ShieldState.notice.value="Bonding lab stopped: "+e.javaClass.simpleName}
+            catch(e:Exception){if(!stopping)ShieldState.notice.value=if(internet)"Bonding unavailable; no automatic unencrypted fallback. You can use the system accelerator from Home after forgetting or disabling relay bonding." else "Bonding lab stopped: "+e.javaClass.simpleName}
             finally{closeResources()}
         }.also{ worker->
             // Completion also runs if cancellation happens before the coroutine
@@ -85,7 +86,7 @@ class BondingLabService:VpnService(){
         }
         return START_NOT_STICKY
     }
-    private suspend fun runLab(config:BondingConfig){
+    private suspend fun runLab(config:BondingConfig,internet:Boolean){
         request(NetworkCapabilities.TRANSPORT_WIFI);request(NetworkCapabilities.TRANSPORT_CELLULAR)
         val links=withTimeout(25_000){
             while(true){
@@ -98,16 +99,21 @@ class BondingLabService:VpnService(){
         }
         val (key,chain,trust)=BondingPreferences.identity(this,config)
         val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),trust,null)}
-        val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls)
-        val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls)
+        val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls,internet)
+        val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls,internet)
         bridge(wifi,0).use{a->bridge(mobile,1).use{b->
         val nativeTun=synchronized(lock){
             check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
             check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
-            val builder=Builder().setSession("NShield private bonding lab").setMtu(1280)
-                .setBlocking(false).addAddress("10.77.0.2",32).addRoute("10.77.0.1",32)
-                .allowFamily(OsConstants.AF_INET6).setUnderlyingNetworks(arrayOf(links.first,links.second))
-                .addDisallowedApplication(packageName)
+            val builder=Builder().setSession(if(internet)"NShield IPv4 internet bonding" else "NShield private bonding lab").setMtu(1280)
+                .setBlocking(false).addAddress("10.77.0.2",32)
+                .setUnderlyingNetworks(arrayOf(links.first,links.second)).addDisallowedApplication(packageName)
+            if(internet){
+                // connect() already verified this ALPN on BOTH authenticated lanes.
+                // Do not allow IPv6 bypass: no IPv6 family, address or route.
+                check(android.os.Build.VERSION.SDK_INT>=29&&wifi.tls.applicationProtocol==BondingLaunch.INTERNET_ALPN&&mobile.tls.applicationProtocol==BondingLaunch.INTERNET_ALPN)
+                builder.addRoute("0.0.0.0",0).addDnsServer("1.1.1.1").addDnsServer("9.9.9.9")
+            }else builder.addRoute("10.77.0.1",32).allowFamily(OsConstants.AF_INET6)
             val prefs=getSharedPreferences("shield",MODE_PRIVATE)
             AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
                 .forEach{pkg->try{builder.addDisallowedApplication(pkg)}catch(_:android.content.pm.PackageManager.NameNotFoundException){}}
@@ -119,8 +125,8 @@ class BondingLabService:VpnService(){
         // the worker alone closes them, after synchronous JNI returns.
         nativeTun.use{
             check(!stopping)
-            ShieldState.status.value="Bonding lab active"
-            ShieldState.log("Bonding lab: authenticated Wi-Fi and mobile TLS lanes, private route only")
+            ShieldState.status.value=if(internet)"IPv4 bonding active" else "Bonding lab active"
+            ShieldState.log(if(internet)"IPv4 bonding: authenticated dual TLS and negotiated internet egress" else "Bonding lab: authenticated Wi-Fi and mobile TLS lanes, private route only")
             val wifiWeight=(cm.getNetworkCapabilities(links.first)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
             val mobileWeight=(cm.getNetworkCapabilities(links.second)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
             val reporter=scope.launch{
@@ -157,7 +163,7 @@ class BondingLabService:VpnService(){
     }
     // Resolve using the intended physical network, never the default VPN DNS.
     // Retry transient reachability failures; authentication failure is terminal.
-    private suspend fun connectAutomatically(network:Network,host:String,port:Int,context:SSLContext):SecureLane{
+    private suspend fun connectAutomatically(network:Network,host:String,port:Int,context:SSLContext,internet:Boolean):SecureLane{
         var attempt=0
         while(true){
             currentCoroutineContext().ensureActive()
@@ -169,7 +175,7 @@ class BondingLabService:VpnService(){
                 for(address in addresses){
                     currentCoroutineContext().ensureActive()
                     check(!stopping)
-                    try{return connect(network,address,host,port,context)}
+                    try{return connect(network,address,host,port,context,internet)}
                     catch(e:SSLException){throw e}
                     catch(e:java.io.IOException){failure=e}
                 }
@@ -194,9 +200,13 @@ class BondingLabService:VpnService(){
         secure=lane
         socket.soTimeout=8_000
         socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.3"||it=="TLSv1.2"}.toTypedArray()
-        socket.sslParameters=socket.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+        socket.sslParameters=socket.sslParameters.apply{
+            endpointIdentificationAlgorithm="HTTPS"
+            if(internet&&android.os.Build.VERSION.SDK_INT>=29)applicationProtocols=arrayOf(BondingLaunch.INTERNET_ALPN)
+        }
         socket.startHandshake()
         check(socket.session.localCertificates?.isNotEmpty()==true)
+        if(internet&&(android.os.Build.VERSION.SDK_INT<29||socket.applicationProtocol!=BondingLaunch.INTERNET_ALPN))throw SSLHandshakeException("Relay does not support IPv4 internet egress")
         socket.soTimeout=0
         return lane
         }catch(e:Exception){

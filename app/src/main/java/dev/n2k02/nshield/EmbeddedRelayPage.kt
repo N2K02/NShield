@@ -104,7 +104,7 @@ internal fun EmbeddedRelayPage(editable:Boolean,onStop:()->Unit){
                     }
                 },modifier=Modifier.fillMaxWidth()){Text("Start relay")}
             }
-            Text("Import the exported secret file on the other phone in Bonding lab. Both physical networks must be able to reach this phone. The test endpoint handles private ICMP and UDP echo only; it is not an internet exit yet.",style=MaterialTheme.typography.bodySmall)
+            Text("Import the exported secret file on the other phone in Bonding lab. Both physical networks must be able to reach this phone. The paired client can use experimental public IPv4 TCP/UDP internet forwarding. Private destinations and IPv6 are not supported.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

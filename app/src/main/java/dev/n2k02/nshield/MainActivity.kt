@@ -1,6 +1,10 @@
 package dev.n2k02.nshield
 
 import android.content.Intent
+import android.app.Activity
+import android.net.VpnService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import android.net.ConnectivityManager
@@ -103,6 +107,16 @@ class MainActivity : ComponentActivity() {
         val notice by ShieldState.notice.collectAsState()
         val audit by ShieldState.frameworkAudit.collectAsState()
         val ready=permission?.ready==true
+        val paired=BondingPreferences.load(this@MainActivity)
+        val bondingApproved=BondingPreferences.internetApproved(this@MainActivity)
+        val automaticBonding=paired!=null&&bondingApproved&&android.os.Build.VERSION.SDK_INT>=29
+        var pendingBonding by remember{mutableStateOf<BondingConfig?>(null)}
+        val vpnConsent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+            val config=pendingBonding;pendingBonding=null
+            if(result.resultCode==Activity.RESULT_OK&&config!=null){
+                if(!BondingLaunch.start(this@MainActivity,config,true))ShieldState.notice.value="Could not start bonding."
+            }
+        }
         val needsStop=relayActive||labActive||StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
@@ -207,18 +221,30 @@ class MainActivity : ComponentActivity() {
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                         Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
                                         Spacer(Modifier.weight(1f))
-                                        StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
+                                        StatusPill(if(automaticBonding)"Relay paired" else if(ready)"Shizuku ready" else "Setup required",automaticBonding||ready)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                     Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
-                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    Button(onClick={
+                                        if(needsStop)stop()
+                                        else when(AcceleratorMode.choose(true,BondingLaunch.existingVpn(this@MainActivity),paired!=null,bondingApproved,android.os.Build.VERSION.SDK_INT>=29,ready)){
+                                            AcceleratorMode.Choice.BLOCKED->ShieldState.notice.value="Stop the existing VPN first."
+                                            AcceleratorMode.Choice.SYSTEM->startNative()
+                                            AcceleratorMode.Choice.SETUP->page="Shizuku"
+                                            AcceleratorMode.Choice.BONDING->paired?.let{c->
+                                                val intent=VpnService.prepare(this@MainActivity)
+                                                if(intent==null){if(!BondingLaunch.start(this@MainActivity,c,true))ShieldState.notice.value="Could not start bonding."}
+                                                else{pendingBonding=c;vpnConsent.launch(intent)}
+                                            }
+                                        }
+                                    },enabled=!busy&&pendingBonding==null&&(needsStop||automaticBonding||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
+                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready||automaticBonding)"Start" else "Set up")
                                     }
-                                    Text(if(relayActive)"Private relay server • No VPN" else if(labActive)"Private bonding lab • VPN" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    Text(if(relayActive)"Private relay server • No VPN" else if(labActive)if(status=="IPv4 bonding active")"IPv4 bonding • VPN" else "Private bonding lab • VPN" else if(automaticBonding)"Automatic relay bonding" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
