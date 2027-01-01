@@ -3,9 +3,10 @@
 ## Status and boundaries
 
 The current Android accelerator remains the existing native per-UID planner.
-This increment adds a separate, executable Linux TUN-to-TUN forwarding baseline
+The first increment added an executable Linux TUN-to-TUN forwarding baseline
 and an Android NDK per-network UDP socket binding probe. The Linux binary is
-not packaged as an Android feature. No public server has been deployed.
+not packaged in the APK; its shared data plane is used by the Android private
+route lab described below. No public server has been deployed.
 
 The baseline uses independently authenticated SSH stream-local forwards rather
 than implementing cryptography or claiming Multipath QUIC interoperability.
@@ -18,7 +19,7 @@ goodput or measured acceleration. A lost lane is not reattached in-session;
 lost packets are not retransmitted by this layer. Inner TCP may recover.
 TCP-over-TCP head-of-line blocking and RTT asymmetry can reduce performance.
 There is no native FEC, TCP termination, QUIC, dynamic congestion estimator,
-remote credential provisioning or automatic Android VPN mode yet.
+automatic remote credential provisioning or automatic Android VPN mode yet.
 
 ## Host build and tests
 
@@ -162,3 +163,5 @@ Multipath QUIC or TCP Boost.
 
 References: https://developer.android.com/reference/android/net/VpnService.Builder
 and https://www.stunnel.org/auth.html.
+
+The Android lab displays each TLS lane's successful plaintext stream bytes in both directions, including frame headers. Counters reset per session and are not unique application goodput, physical interface counters or proof of aggregate speed. No packet content or relay hostname is logged.

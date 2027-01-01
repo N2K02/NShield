@@ -21,6 +21,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
     val activity=context as? Activity
     val active by ShieldState.bondingLabActive.collectAsState()
     val status by ShieldState.status.collectAsState()
+    val traffic by ShieldState.bondingLabTraffic.collectAsState()
     var host by rememberSaveable{mutableStateOf("")}
     var ip by rememberSaveable{mutableStateOf("")}
     var wifiPort by rememberSaveable{mutableStateOf("8443")}
@@ -65,6 +66,9 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
             },modifier=Modifier.fillMaxWidth()){Text(if(alias.isBlank())"Choose client certificate" else "Client certificate selected")}
             if(active){
                 Text(status,style=MaterialTheme.typography.titleMedium)
+                Text("Wi-Fi  ↑ "+TrafficMetrics.bytes(traffic.wifiUp)+"   ↓ "+TrafficMetrics.bytes(traffic.wifiDown))
+                Text("Mobile  ↑ "+TrafficMetrics.bytes(traffic.mobileUp)+"   ↓ "+TrafficMetrics.bytes(traffic.mobileDown))
+                Text("TLS stream bytes, including framing; not physical-link rates or unique application goodput.",style=MaterialTheme.typography.bodySmall)
                 Button(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop bonding lab")}
             }else{
                 Button(enabled=canEdit&&config!=null,onClick={

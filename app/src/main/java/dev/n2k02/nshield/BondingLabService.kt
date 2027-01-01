@@ -26,6 +26,7 @@ class BondingLabService:VpnService(){
     @Volatile private var stopping=false
     private var job:Job?=null
     private var ownsState=false
+    private val counters=BondingLabCounters()
 
     private fun <T:Closeable> own(value:T):T=synchronized(lock){
         if(stopping){runCatching{value.close()};throw java.io.IOException("stopping")}
@@ -61,6 +62,7 @@ class BondingLabService:VpnService(){
             stopSelf();return START_NOT_STICKY
         }
         ownsState=true
+        ShieldState.bondingLabTraffic.value=BondingLabTraffic()
         job=scope.launch{
             try{runLab(config)}
             catch(e:CancellationException){throw e}
@@ -101,7 +103,7 @@ class BondingLabService:VpnService(){
         val address=InetAddress.getByAddress(config.addressBytes())
         val wifi=connect(links.first,address,config.host,config.wifiPort,tls)
         val mobile=connect(links.second,address,config.host,config.mobilePort,tls)
-        bridge(wifi).use{a->bridge(mobile).use{b->
+        bridge(wifi,0).use{a->bridge(mobile,1).use{b->
         val nativeTun=synchronized(lock){
             check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
             check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
@@ -124,8 +126,26 @@ class BondingLabService:VpnService(){
             ShieldState.log("Bonding lab: authenticated Wi-Fi and mobile TLS lanes, private route only")
             val wifiWeight=(cm.getNetworkCapabilities(links.first)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
             val mobileWeight=(cm.getNetworkCapabilities(links.second)?.linkUpstreamBandwidthKbps?:1).coerceAtLeast(1)
-            val result=NativeCore.runBonding(nativeTun.fd,a.fd,b.fd,wifiWeight,mobileWeight)
-            if(!stopping)ShieldState.notice.value="Bonding lab transport ended ("+result+")."
+            val reporter=scope.launch{
+                var previous=BondingLabTraffic()
+                var ticks=0
+                while(isActive&&!stopping){
+                    val current=counters.snapshot()
+                    ShieldState.bondingLabTraffic.value=current
+                    if(++ticks%10==0&&current!=previous){
+                        ShieldState.log("Bonding TLS stream bytes: wifi up="+current.wifiUp+" down="+current.wifiDown+" mobile up="+current.mobileUp+" down="+current.mobileDown)
+                        previous=current
+                    }
+                    delay(1000)
+                }
+            }
+            try{
+                val result=NativeCore.runBonding(nativeTun.fd,a.fd,b.fd,wifiWeight,mobileWeight)
+                if(!stopping)ShieldState.notice.value="Bonding lab transport ended ("+result+")."
+            }finally{
+                reporter.cancel()
+                ShieldState.bondingLabTraffic.value=counters.snapshot()
+            }
         }
         }}
     }
@@ -153,7 +173,7 @@ class BondingLabService:VpnService(){
         socket.soTimeout=0
         return lane
     }
-    private fun bridge(lane:SecureLane):ParcelFileDescriptor{
+    private fun bridge(lane:SecureLane,index:Int):ParcelFileDescriptor{
         val pair=ParcelFileDescriptor.createSocketPair()
         val native=pair[0]
         val bridge=try{own(pair[1])}catch(e:Exception){native.close();throw e}
@@ -171,11 +191,11 @@ class BondingLabService:VpnService(){
         try{
             own(closeLane)
             scope.launch{
-                try{ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{it.copyTo(tls.outputStream,16384)}}
+                try{ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{counters.transfer(index,true,it,tls.outputStream)}}
                 catch(_:Exception){}finally{closeLane.close()}
             }
             scope.launch{
-                try{ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{tls.inputStream.copyTo(it,16384)}}
+                try{ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridge.fileDescriptor)).use{counters.transfer(index,false,tls.inputStream,it)}}
                 catch(_:Exception){}finally{closeLane.close()}
             }
             return native
