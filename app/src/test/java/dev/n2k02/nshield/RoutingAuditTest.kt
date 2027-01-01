@@ -4,6 +4,14 @@ import org.junit.Test
 class RoutingAuditTest{
     private fun dump(route:String,ids:String="{10001, 10002}")=
         "Current network preferences:\n Mobile data preferred UIDs:\n  "+ids+"\n Default requests:\n Request: [uid/pid:1000/1] - Satisfier: ["+route+"] Preference order: 30 Tracked UIDs: ...\nCurrent Networks:\n"
+    @Test fun exactCallerValidation(){
+        assertTrue(AuditCallerPolicy.matches("package:dev.n2k02.nshield\n"))
+        assertFalse(AuditCallerPolicy.matches(""))
+        assertFalse(AuditCallerPolicy.matches("package:dev.n2k02.nshield.fake"))
+        assertFalse(AuditCallerPolicy.matches("package:dev.n2k02.nshield\npackage:other.app"))
+        assertFalse(AuditCallerPolicy.matches("Warning\npackage:dev.n2k02.nshield"))
+        assertFalse(AuditCallerPolicy.matches("x".repeat(4097)))
+    }
     @Test fun splitRequests(){
         val ids=setOf(10001,10002)
         val line=" Request: [uid/pid:1000/2] - Satisfier: [152] Preference order: 30 Tracked UIDs: ...\n"

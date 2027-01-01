@@ -148,6 +148,8 @@ class NativeRoutingService:Service(){
             var nextAudit=SystemClock.elapsedRealtime()+if(audit.result==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
             var auditedMobile=mobileBefore
             var auditedWifi=wifiBefore
+            var probedMobile=mobileBefore
+            var probedWifi=wifiBefore
             var failedAudits=0
             var nextPolicyCheck=0L
             var nextSummary=0L
@@ -169,7 +171,7 @@ class NativeRoutingService:Service(){
                 val both=w!=null&&m!=null&&defaultWifi()
                 ShieldState.status.value=if(both)"System routing active" else "Recovering network"
                 if(!both){ShieldState.internetHealth.value="Checking network recovery";nextProbe=0}
-                if(w?.network!=auditedWifi||m?.network!=auditedMobile)nextProbe=0
+                if(w?.network!=probedWifi||m?.network!=probedMobile)nextProbe=0
                 if(sessionHealth.expired(both,now))error("Default Wi-Fi or mobile link lost; restoring normal routing")
                 if(both&&w!=null&&m!=null&&SystemClock.elapsedRealtime()>=nextProbe){
                     val wifiNetwork=w.network;val mobileNetwork=m.network
@@ -181,6 +183,7 @@ class NativeRoutingService:Service(){
                         }
                     }
                     if(valid(wifi)?.network==wifiNetwork&&valid(mobile)?.network==mobileNetwork){
+                        probedWifi=wifiNetwork;probedMobile=mobileNetwork
                         ShieldState.wifiHealth.value=good.first;ShieldState.mobileHealth.value=good.second
                         val ok=good.first.reachable&&good.second.reachable
                         failedChecks=if(ok)0 else failedChecks+1

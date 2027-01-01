@@ -17,12 +17,13 @@ class NetworkGrantService : Binder() {
         }
         if(code!=GRANT&&code!=AUDIT)return super.onTransact(code,data,reply,flags)
         data.enforceInterface(DESCRIPTOR)
-        check(Process.myUid()==2000)
+        // Never accept a caller-provided identity. Fail closed before processing any request.
         val caller=Binder.getCallingUid()
-        check(caller in 10000..19999)
-        // Resolve the actual binder caller, never trust an app-provided package name.
-        val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),4096).output
-        check(packages?.lineSequence()?.map{it.trim()}?.filter{it.startsWith("package:")}?.toSet()==setOf("package:dev.n2k02.nshield"))
+        if(Process.myUid()!=2000||caller !in 10000..19999)throw SecurityException("Invalid service identity or caller")
+        val identity=Binder.clearCallingIdentity()
+        val lookup=try{boundedCommand(listOf("/system/bin/pm","list","packages","--user","0","--uid",caller.toString()),4096)}finally{Binder.restoreCallingIdentity(identity)}
+        if(lookup.output==null)throw SecurityException("Caller package lookup unavailable")
+        if(!AuditCallerPolicy.matches(lookup.output))throw SecurityException("Caller package not authorized")
         if(code==AUDIT){
             val start=data.dataPosition()
             check(data.dataAvail() in 8..16400)
@@ -31,7 +32,8 @@ class NetworkGrantService : Binder() {
             data.setDataPosition(start)
             val expected=data.createIntArray()?.takeIf{it.all{n->n>=0}}?.toSet()?:emptySet()
             val mobileId=data.readInt()
-            val capture=boundedCommand(listOf("/system/bin/dumpsys","-t","5","connectivity","--short"),262144,true)
+            val token=Binder.clearCallingIdentity()
+            val capture=try{boundedCommand(listOf("/system/bin/dumpsys","-t","5","connectivity","--short"),262144,true)}finally{Binder.restoreCallingIdentity(token)}
             val evidence=capture.output?.let{RoutingAuditParser.inspect(it,expected,mobileId)}
                 ?:RoutingAuditEvidence.unavailable(capture.failure?:AuditReason.DUMP_READ_FAILED,expected.size)
             reply?.writeNoException();reply?.writeInt(evidence.result.ordinal);reply?.writeString(evidence.detail());return true
@@ -84,7 +86,7 @@ class NetworkGrantService : Binder() {
         finally{p.destroyForcibly();reader.interrupt()}
     }
     companion object {
-        const val PROTOCOL_VERSION=4
+        const val PROTOCOL_VERSION=5
         const val DESCRIPTOR="dev.n2k02.nshield.NetworkGrantService"
         const val GRANT=FIRST_CALL_TRANSACTION+1
         const val AUDIT=FIRST_CALL_TRANSACTION+2

@@ -10,18 +10,19 @@ import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 
-internal data class TransferReading(val bytes:Long,val elapsedMs:Long){
+internal data class TransferReading(val bytes:Long,val elapsedMs:Long,val readStartMs:Long=0,val readEndMs:Long=elapsedMs){
     val kbps:Int get()=if(bytes<=0||elapsedMs<=0)0 else (bytes.toDouble()*8/elapsedMs).coerceIn(1.0,10_000_000.0).toInt()
 }
 internal data class ParallelReading(val wifi:TransferReading,val mobile:TransferReading,val elapsedMs:Long){
     val combinedKbps:Int get()=TransferReading(wifi.bytes+mobile.bytes,elapsedMs).kbps
+    val overlapMs:Long get()=(minOf(wifi.readEndMs,mobile.readEndMs)-maxOf(wifi.readStartMs,mobile.readStartMs)).coerceAtLeast(0)
 }
 internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,val measuredAt:Long,
     val wifiSolo:TransferReading,val mobileSolo:TransferReading,val parallel:ParallelReading){
     fun usable(wifi:Long,mobile:Long,now:Long):Boolean =
         wifi==wifiHandle&&mobile==mobileHandle&&wifi!=mobile&&now>=measuredAt&&now-measuredAt<=15*60_000L&&
             listOf(wifiSolo,mobileSolo,parallel.wifi,parallel.mobile).all{it.bytes==ParallelLinkProbe.PAYLOAD&&it.elapsedMs in 1..15_000}&&
-            parallel.elapsedMs in 1..20_000
+            parallel.elapsedMs in 1..20_000&&parallel.overlapMs in 1..parallel.elapsedMs
     fun weights():IntArray?=NativeCore.calibratedWeights(wifiSolo.kbps,mobileSolo.kbps,parallel.wifi.kbps,parallel.mobile.kbps)
 }
 internal object ParallelLinkProbe{
@@ -67,7 +68,7 @@ internal object ParallelLinkProbe{
                 val result=LinkCalibration(w.networkHandle,m.networkHandle,end,a,b,ParallelReading(pw,pm,(end-start).coerceAtLeast(1)))
                 if(!result.usable(w.networkHandle,m.networkHandle,end))return@withContext null
                 last=result
-                ShieldState.log("Parallel calibration: solo Wi-Fi="+a.kbps+" mobile="+b.kbps+" kbps; parallel Wi-Fi="+pw.kbps+" mobile="+pm.kbps+" combined="+result.parallel.combinedKbps+" kbps")
+                ShieldState.log("Parallel calibration: solo Wi-Fi="+a.kbps+" mobile="+b.kbps+" kbps; parallel Wi-Fi="+pw.kbps+" mobile="+pm.kbps+" combined="+result.parallel.combinedKbps+" kbps overlapMs="+result.parallel.overlapMs)
                 result
             }
         }finally{lock.unlock()}
@@ -80,7 +81,9 @@ internal object ParallelLinkProbe{
             c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("Connection","close")
             if(c.responseCode!=200||c.contentLengthLong.let{it>=0&&it!=PAYLOAD})return null
             val buffer=ByteArray(16384);var received=0L
+            var readStarted=0L
             c.inputStream.use{input->
+                readStarted=SystemClock.elapsedRealtime()
                 while(received<PAYLOAD){
                     currentCoroutineContext().ensureActive()
                     if(SystemClock.elapsedRealtime()-start>15000)return null
@@ -89,8 +92,9 @@ internal object ParallelLinkProbe{
                     received+=n
                 }
             }
-            val elapsed=(SystemClock.elapsedRealtime()-start).coerceAtLeast(1)
-            if(elapsed>15000)null else TransferReading(received,elapsed)
+            val finished=SystemClock.elapsedRealtime()
+            val elapsed=(finished-start).coerceAtLeast(1)
+            if(elapsed>15000||finished<=readStarted)null else TransferReading(received,elapsed,readStarted,finished)
         }catch(e:CancellationException){throw e}
         catch(_:Exception){null}
         finally{runCatching{c.disconnect()}}

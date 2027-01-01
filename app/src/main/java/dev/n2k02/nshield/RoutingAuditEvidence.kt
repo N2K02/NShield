@@ -16,7 +16,9 @@ internal enum class AuditReason {
     DUMP_READ_FAILED, DUMP_TRUNCATED, HEADER_MISSING, SECTION_INCOMPLETE, UID_LIST_MISSING,
     UID_LIST_INVALID, UID_SET_MISMATCH, ROUTE_LIST_MISSING, ROUTE_FORMAT_INVALID,
     ROUTE_NO_SERVICE, ROUTE_FALLBACK, VERIFIED, SHELL_UNAUTHORIZED, BIND_TIMEOUT,
-    TRANSACTION_UNSUPPORTED, BINDER_ERROR, LEGACY_DETAIL
+    TRANSACTION_UNSUPPORTED, BINDER_ERROR, LEGACY_DETAIL,
+    BIND_FAILED, SERVICE_DISCONNECTED, SERVICE_DEAD, TRANSACT_FAILED, REPLY_INVALID,
+    CALLER_LOOKUP_FAILED, CALLER_NOT_ALLOWED, SERVICE_IDENTITY_INVALID, SERVICE_INTERNAL_ERROR
 }
 
 internal data class RoutingAuditEvidence(
@@ -132,5 +134,14 @@ internal object RoutingAuditParser {
             else->RoutingAuditResult.FALLBACK to AuditReason.ROUTE_FALLBACK
         }
         return RoutingAuditEvidence(result,reason,expected.size,actual.size,routeRows.size)
+    }
+}
+
+/** Exact package match; reject shared UID, malformed or empty shell output. */
+internal object AuditCallerPolicy{
+    fun matches(output:String):Boolean{
+        if(output.length>4096)return false
+        val lines=output.lineSequence().map{it.trim()}.filter{it.isNotEmpty()}.toList()
+        return lines==listOf("package:dev.n2k02.nshield")
     }
 }
