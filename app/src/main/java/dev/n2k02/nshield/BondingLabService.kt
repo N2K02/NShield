@@ -100,7 +100,7 @@ class BondingLabService:VpnService(){
             @Suppress("UNREACHABLE_CODE") error("links")
         }
         val (key,chain,trust)=BondingPreferences.identity(this,config)
-        if(internet&&tryQuic(config,links,key,chain))return
+        if(internet&&runQuicWithRecovery(config,links,key,chain))return
         check(!stopping)
         val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),trust,null)}
         val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls,internet)
@@ -156,18 +156,45 @@ class BondingLabService:VpnService(){
         }
         }}
     }
+    private class QuicTun(var owner:ParcelFileDescriptor?=null)
+    /** If the whole QUIC connection is lost, keep the VPN interface installed
+     * and try a new authenticated session. Existing flows may need to reconnect.
+     * A preflight failure before first establishment may use legacy TLS. */
+    private suspend fun runQuicWithRecovery(config:BondingConfig,initial:Pair<Network,Network>,key:PrivateKey,chain:Array<X509Certificate>):Boolean{
+        val tun=QuicTun()
+        var links=initial
+        var attempt=0
+        while(!stopping&&currentCoroutineContext().isActive){
+            try{tryQuic(config,links,key,chain,tun)}
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){if(tun.owner==null)return false}
+            if(tun.owner==null)return false
+            if(stopping)return true
+            ShieldState.status.value="Multipath QUIC reconnecting"
+            ShieldState.notice.value="Relay reconnecting; VPN remains active. Existing connections may need to retry."
+            do{
+                delay(BondingConfig.reconnectDelayMs(attempt))
+                attempt=(attempt+1).coerceAtMost(3)
+                check(!stopping&&prepare(this)==null)
+                val w=physical(NetworkCapabilities.TRANSPORT_WIFI)
+                val m=physical(NetworkCapabilities.TRANSPORT_CELLULAR)
+                if(w!=null&&m!=null&&w!=m){links=w to m;break}
+            }while(!stopping&&currentCoroutineContext().isActive)
+        }
+        return tun.owner!=null
+    }
     /**
      * Attempt authenticated Multipath QUIC first. No TUN/default route is
      * created until native confirms server capability and both paths.
      * A failed preflight can fall back to the existing mutually authenticated
      * TLS tunnel; an active QUIC VPN is never silently switched to direct traffic.
      */
-    private suspend fun tryQuic(config:BondingConfig,links:Pair<Network,Network>,key:PrivateKey,chain:Array<X509Certificate>):Boolean{
+    private suspend fun tryQuic(config:BondingConfig,links:Pair<Network,Network>,key:PrivateKey,chain:Array<X509Certificate>,session:QuicTun):Boolean{
         val id=NativeCore.reserveQuic()
         if(id==0L)return false
         val done=CompletableDeferred<Int>()
         var started=false
-        var routed=false
+        var routed=session.owner!=null
         var wifi:DatagramSocket?=null
         var mobile:DatagramSocket?=null
         var a:ParcelFileDescriptor?=null
@@ -214,6 +241,11 @@ class BondingLabService:VpnService(){
             if(!ready||stopping)return false
             val nativeTun=synchronized(lock){
                 check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
+                val existing=session.owner
+                if(existing!=null){
+                    setUnderlyingNetworks(arrayOf(links.first,links.second))
+                    return@synchronized ParcelFileDescriptor.dup(existing.fileDescriptor)
+                }
                 check(cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true})
                 val builder=Builder().setSession("NShield Multipath QUIC").setMtu(1280)
                     .setBlocking(false).addAddress("10.77.0.2",32).addAddress("fd77::2",128)
@@ -224,11 +256,13 @@ class BondingLabService:VpnService(){
                 AppSelection.sanitize(prefs.getStringSet("excludedApps",Exclusions.DEFAULT)?:Exclusions.DEFAULT,packageName)
                     .forEach{pkg->try{builder.addDisallowedApplication(pkg)}catch(_:android.content.pm.PackageManager.NameNotFoundException){}}
                 val tun=own(builder.establish()?:error("QUIC VPN interface not established"))
+                session.owner=tun
                 routed=true
                 ParcelFileDescriptor.dup(tun.fileDescriptor)
             }
             nativeTun.use{check(NativeCore.attachQuicTun(id,it.fd))}
             ShieldState.status.value="Multipath QUIC active"
+            ShieldState.notice.value=""
             ShieldState.log("Multipath QUIC: authenticated relay and two validated paths")
             val currentNetworks=arrayOf(links.first,links.second)
             val currentAddresses=arrayOf(wifi.localAddress,mobile.localAddress)
@@ -273,11 +307,11 @@ class BondingLabService:VpnService(){
                 delay(1000)
             }
             done.await()
-            if(!stopping)ShieldState.notice.value="Multipath QUIC session ended. Start again to reconnect."
+            if(!stopping)ShieldState.log("Multipath QUIC transport ended; reconnecting with existing VPN")
             return true
         }catch(e:CancellationException){throw e}
         catch(_:Exception){
-            if(routed)throw java.io.IOException("QUIC tunnel stopped")
+            if(routed&&!stopping)ShieldState.log("QUIC session failed; retaining VPN for authenticated reconnect")
             return false
         }finally{
             NativeCore.stopQuic(id)

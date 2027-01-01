@@ -27,6 +27,8 @@ internal data class BondingConfig(val host:String,val alias:String){
             if(address is java.net.Inet4Address){val first=address.address[0].toInt() and 255;if(first==0||first>=224)return false}
             return address.hostAddress!="10.77.0.1"&&address.hostAddress!="10.77.0.2"
         }
+        /** Full tunnel retry: bounded exponential backoff; VPN remains installed. */
+        fun reconnectDelayMs(attempt:Int):Long=when(attempt){0->2000L;1->5000L;2->10000L;else->30000L}
         /** Bounded connection attempts without changing the user's settings. */
         fun retryDelayMs(attempt:Int):Long?=when(attempt){0->1000L;1->2000L;2->4000L;else->null}
     }

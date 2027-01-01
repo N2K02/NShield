@@ -100,7 +100,7 @@ mod tests{
             let (_dir,client_config,server_config,expected)=credentials();
             let server=Endpoint::server(server_config,"127.0.0.1:0".parse().unwrap()).unwrap();
             let remote=server.local_addr().unwrap();
-            let client=dual_socket::endpoint([std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),std::net::UdpSocket::bind("127.0.0.2:0").unwrap()]).unwrap();
+            let (client,sockets)=dual_socket::replaceable_endpoint([std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),std::net::UdpSocket::bind("127.0.0.2:0").unwrap()]).unwrap();
             client.set_default_client_config(client_config);
             let origin=TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin_addr=origin.local_addr().unwrap();
@@ -122,7 +122,7 @@ mod tests{
                 let (send,recv)=conn.accept_bi().await.unwrap();
                 let upstream=TcpStream::connect(origin_addr).await.unwrap();
                 let totals=bridge_tcp(send,recv,upstream).await.unwrap();
-                assert_eq!(totals,(16384,16384));
+                assert_eq!(totals,(24576,24576));
                 // The client is the last receiver and closes after reading.
                 let _=conn.closed().await;
             });
@@ -142,8 +142,17 @@ mod tests{
             send.set_affinity(StreamAffinity::Any).unwrap();
             initial.close().unwrap();
             send.set_affinity(StreamAffinity::Sticky(second.id())).unwrap();
-            send.write_all(&later).await.unwrap();send.finish().unwrap();
+            send.write_all(&later).await.unwrap();
             recv.read_exact(&mut got).await.unwrap();assert_eq!(got,later);
+            // Simulate a new network address with a new independently bound
+            // socket. The second path and original TCP/QUIC stream stay live.
+            let new=sockets.replace(0,std::net::UdpSocket::bind("127.0.0.3:0").unwrap()).unwrap();
+            let third=add_path(&conn,remote,new.ip()).await.unwrap();
+            assert_ne!(third.id(),second.id());
+            send.set_affinity(StreamAffinity::Any).unwrap();second.close().unwrap();
+            send.set_affinity(StreamAffinity::Sticky(third.id())).unwrap();
+            let final_bytes=vec![0x77;8192];send.write_all(&final_bytes).await.unwrap();send.finish().unwrap();
+            recv.read_exact(&mut got).await.unwrap();assert_eq!(got,final_bytes);
             assert!(recv.read_to_end(1).await.unwrap().is_empty());
             conn.close(0u32.into(),b"test complete");
             server_task.await.unwrap();origin_task.await.unwrap();

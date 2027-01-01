@@ -26,4 +26,8 @@ class BondingConfigTest {
         assertEquals(listOf(1000L,2000L,4000L,null), (0..3).map(BondingConfig::retryDelayMs))
         assertNull(BondingConfig.retryDelayMs(-1))
     }
+
+    @Test fun reconnectBackoffIsBounded(){
+        assertEquals(listOf(2000L,5000L,10000L,30000L,30000L),(0..4).map{BondingConfig.reconnectDelayMs(it)})
+    }
 }

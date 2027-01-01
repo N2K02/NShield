@@ -289,11 +289,11 @@ impl Egress{
     fn timestamp(&self,now:Instant)->SmolInstant{SmolInstant::from_millis(now.saturating_duration_since(self.started).as_millis().min(i64::MAX as u128)as i64)}
     pub(crate) fn ingest(&mut self,p:&[u8],now:Instant){
         let Some((proto,f,offset))=parse(p)else{return};
-        if (!self.dual_stack&&f.dst.is_ipv6())||self.relay_ip.map(|v|IpAddr::V4(v.into()))==Some(f.dst)||local_destination(f.dst){return}
+        if (!self.dual_stack&&f.dst.is_ipv6())||self.relay_ip.map(|v|IpAddr::V4(v.into()))==Some(f.dst){return}
         let t=self.timestamp(now);
         if proto==6{
             if !self.tcp.contains_key(&f){
-                if self.tcp.len()>=MAX_TCP||p[offset+13]&0x17!=0x02{return}
+                if self.tcp.len()>=MAX_TCP||p[offset+13]&0x17!=0x02||local_destination(f.dst){return}
                 if let Ok(flow)=TcpFlow::new(f,now,t){self.tcp.insert(f,flow);}else{return}
             }
             if let Some(flow)=self.tcp.get_mut(&f){
@@ -301,7 +301,7 @@ impl Egress{
             }
         }else{
             if !self.udp.contains_key(&f){
-                if self.udp.len()>=MAX_UDP{return}
+                if self.udp.len()>=MAX_UDP||local_destination(f.dst){return}
                 let Ok(s)=UdpSocket::bind(if f.dst.is_ipv4(){"0.0.0.0:0"}else{"[::]:0"})else{return};
                 if s.set_nonblocking(true).is_err()||s.connect(f.addr()).is_err(){return}
                 self.udp.insert(f,UdpFlow{socket:s,last:now});
@@ -399,23 +399,29 @@ mod tests{
         assert!(parse(&p).is_some());p[6]=0x20;assert!(parse(&p).is_none());
     }
     #[test]fn tcp_split_transfers_bytes_in_both_directions(){
+        test_tcp_split("1.1.1.1".parse().unwrap());
+    }
+    #[test]fn ipv6_tcp_split_transfers_bytes_in_both_directions(){
+        test_tcp_split("2606:4700:4700::1111".parse().unwrap());
+    }
+    fn test_tcp_split(destination:IpAddr){
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let host=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut origin,_)=listener.accept().unwrap();
         origin.set_nonblocking(true).unwrap();host.set_nonblocking(true).unwrap();
-        let f=Flow{dst:Ipv4Addr::new(1,1,1,1).into(),source:43210,port:443};
+        let f=Flow{dst:destination,source:43210,port:443};
         let now=Instant::now();let t=SmolInstant::from_millis(0);
         let mut flow=TcpFlow::with_upstream(f,now,t,host,true).unwrap();
         let (send,recv)=UnixDatagram::pair().unwrap();
         send.set_nonblocking(true).unwrap();recv.set_nonblocking(true).unwrap();
         let mut client_dev=Dev::default();
         let mut client_iface=Interface::new(Config::new(HardwareAddress::Ip),&mut client_dev,t);
-        let source=IpAddress::v4(10,77,0,2);
+        let source=IpAddress::from(f.client());
         client_iface.update_ip_addrs(|a|{let _=a.push(IpCidr::new(source,0));});
         let client_socket=tcp::Socket::new(tcp::SocketBuffer::new(vec![0;4096]),tcp::SocketBuffer::new(vec![0;4096]));
         let mut client_set=SocketSet::new(vec![]);let h=client_set.add(client_socket);
-        client_set.get_mut::<tcp::Socket>(h).connect(client_iface.context(),(IpAddress::v4(1,1,1,1),443),43210).unwrap();
+        client_set.get_mut::<tcp::Socket>(h).connect(client_iface.context(),(IpAddress::from(destination),443),43210).unwrap();
         let mut written=false;let mut got=Vec::new();let mut upstream=Vec::new();let mut returned=0;
         let mut buf=[0;2048];
         for tick in 0..1000i64{
