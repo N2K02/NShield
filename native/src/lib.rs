@@ -267,3 +267,13 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_quicTraffic(env:JNIEnv,
 
 #[cfg(any(target_os="android",target_os="linux"))]
 mod udp_fec;
+
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_replaceQuicSocket(_:JNIEnv,_:JClass,id:i64,lane:i32,fd:i32)->jni::sys::jboolean{
+    use std::{net::UdpSocket,os::fd::BorrowedFd};
+    if fd<0||!(0..2).contains(&lane){return 0}
+    // The Java owner remains live during this synchronous call.
+    let Ok(owned)=unsafe{BorrowedFd::borrow_raw(fd)}.try_clone_to_owned()else{return 0};
+    if quic_transport::replace_socket(id,lane as usize,UdpSocket::from(owned)){1}else{0}
+}

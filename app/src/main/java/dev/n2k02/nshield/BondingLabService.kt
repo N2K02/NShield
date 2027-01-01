@@ -172,18 +172,18 @@ class BondingLabService:VpnService(){
         var mobile:DatagramSocket?=null
         var a:ParcelFileDescriptor?=null
         var b:ParcelFileDescriptor?=null
+        val replacementSockets=arrayOfNulls<DatagramSocket>(2)
         val stopper=Closeable{NativeCore.stopQuic(id)}
         try{
             own(stopper)
-            fun socket(network:Network):DatagramSocket{
-                val address=cm.getLinkProperties(network)?.linkAddresses?.map{it.address}
-                    ?.filterIsInstance<Inet4Address>()?.firstOrNull{BondingConfig.usableAddress(it)}
-                    ?:throw java.io.IOException("Physical IPv4 address unavailable")
+            fun localAddress(network:Network):Inet4Address?=cm.getLinkProperties(network)?.linkAddresses?.map{it.address}
+                ?.filterIsInstance<Inet4Address>()?.firstOrNull{BondingConfig.usableAddress(it)}
+            fun socket(network:Network,address:Inet4Address=localAddress(network)?:throw java.io.IOException("Physical IPv4 address unavailable")):DatagramSocket{
                 val socket=own(DatagramSocket(null))
-                check(protect(socket))
-                network.bindSocket(socket)
-                socket.bind(InetSocketAddress(address,0))
-                return socket
+                try{
+                    check(protect(socket));network.bindSocket(socket);socket.bind(InetSocketAddress(address,0))
+                    return socket
+                }catch(e:Exception){socket.close();synchronized(lock){resources.remove(socket)};throw e}
             }
             // Resolve independently and only use an IPv4 address advertised
             // on both physical paths. No DNS request goes through the VPN.
@@ -230,12 +230,45 @@ class BondingLabService:VpnService(){
             nativeTun.use{check(NativeCore.attachQuicTun(id,it.fd))}
             ShieldState.status.value="Multipath QUIC active"
             ShieldState.log("Multipath QUIC: authenticated relay and two validated paths")
+            val currentNetworks=arrayOf(links.first,links.second)
+            val currentAddresses=arrayOf(wifi.localAddress,mobile.localAddress)
+            val transports=intArrayOf(NetworkCapabilities.TRANSPORT_WIFI,NetworkCapabilities.TRANSPORT_CELLULAR)
+            var nextRefresh=0L
             while(!done.isCompleted&&!stopping){
                 val values=NativeCore.quicTraffic(id)
                 if(values!=null&&values.size==4)ShieldState.bondingLabTraffic.value=BondingLabTraffic(values[0],values[1],values[2],values[3])
                 when(NativeCore.quicStatus(id)){
                     2->ShieldState.status.value="Multipath QUIC active"
                     3->ShieldState.status.value="Multipath QUIC recovering"
+                }
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(now>=nextRefresh){
+                    nextRefresh=now+2000
+                    for(i in 0..1){
+                        val network=physical(transports[i])?:continue
+                        val ip=localAddress(network)?:continue
+                        if(network==currentNetworks[i]&&ip==currentAddresses[i])continue
+                        if(ip==currentAddresses[1-i])continue
+                        try{
+                            val next=socket(network,ip)
+                            var accepted=false
+                            try{
+                                ParcelFileDescriptor.fromDatagramSocket(next).use{fd->
+                                    accepted=NativeCore.replaceQuicSocket(id,i,fd.fd)
+                                }
+                                if(accepted){
+                                    val old=replacementSockets[i]
+                                    replacementSockets[i]=next
+                                    currentNetworks[i]=network;currentAddresses[i]=ip
+                                    old?.let{it.close();synchronized(lock){resources.remove(it)}}
+                                    runCatching{setUnderlyingNetworks(currentNetworks.copyOf())}
+                                    ShieldState.status.value="Multipath QUIC recovering"
+                                    ShieldState.log("QUIC physical network changed; revalidating path")
+                                }
+                            }finally{if(!accepted){next.close();synchronized(lock){resources.remove(next)}}}
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){ShieldState.log("QUIC replacement unavailable; retaining other path")}
+                    }
                 }
                 delay(1000)
             }
@@ -251,6 +284,7 @@ class BondingLabService:VpnService(){
             if(started)withContext(NonCancellable){done.await()}else NativeCore.releaseQuic(id)
             runCatching{a?.close()};runCatching{b?.close()}
             runCatching{wifi?.close()};runCatching{mobile?.close()}
+            replacementSockets.forEach{socket->runCatching{socket?.close()};synchronized(lock){socket?.let{resources.remove(it)}}}
             synchronized(lock){resources.remove(stopper);wifi?.let{resources.remove(it)};mobile?.let{resources.remove(it)}}
             if(!routed&&!stopping)ShieldState.log("Multipath QUIC unavailable; checking authenticated TLS relay")
         }

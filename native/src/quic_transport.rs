@@ -220,18 +220,25 @@ pub fn start_server(host:Ipv4Addr,tls:Arc<rustls::ServerConfig>,expected:Vec<u8>
     })?;
     Ok(ServerGuard{stop,worker:Some(worker)})
 }
-struct ClientControl{stop:AtomicBool,status:AtomicI32,tun:Mutex<Option<File>>,traffic:Mutex<[u64;4]>}
+struct ClientControl{stop:AtomicBool,status:AtomicI32,tun:Mutex<Option<File>>,traffic:Mutex<[u64;4]>,replacement:Mutex<[Option<UdpSocket>;2]>}
 static NEXT:AtomicI64=AtomicI64::new(1);
 static CLIENT:Mutex<Option<(i64,Arc<ClientControl>)>>=Mutex::new(None);
 pub fn reserve()->i64{
     let Ok(mut g)=CLIENT.lock()else{return 0};if g.is_some(){return 0}
     let id=NEXT.fetch_add(1,Ordering::Relaxed);
-    *g=Some((id,Arc::new(ClientControl{stop:AtomicBool::new(false),status:AtomicI32::new(0),tun:Mutex::new(None),traffic:Mutex::new([0;4])})));id
+    *g=Some((id,Arc::new(ClientControl{stop:AtomicBool::new(false),status:AtomicI32::new(0),tun:Mutex::new(None),traffic:Mutex::new([0;4]),replacement:Mutex::new([None,None])})));id
 }
 fn get(id:i64)->Option<Arc<ClientControl>>{CLIENT.lock().ok()?.as_ref().filter(|(i,_)|*i==id).map(|(_,c)|c.clone())}
 pub fn stop(id:i64){if let Some(c)=get(id){c.stop.store(true,Ordering::Release)}}
 pub fn status(id:i64)->i32{get(id).map_or(-1,|c|c.status.load(Ordering::Acquire))}
 pub fn traffic(id:i64)->Option<[u64;4]>{let c=get(id)?;let snapshot=*c.traffic.lock().ok()?;Some(snapshot)}
+pub fn replace_socket(id:i64,lane:usize,socket:UdpSocket)->bool{
+    let Some(c)=get(id)else{return false};
+    if lane>=2||c.stop.load(Ordering::Acquire)||c.status.load(Ordering::Acquire)<2{return false}
+    if !socket.local_addr().is_ok_and(|a|a.is_ipv4()&&!a.ip().is_unspecified()){return false}
+    let Ok(mut pending)=c.replacement.lock()else{return false};
+    pending[lane]=Some(socket);true
+}
 pub fn release(id:i64){if let Ok(mut g)=CLIENT.lock(){if g.as_ref().is_some_and(|(i,_)|*i==id){*g=None}}}
 pub fn attach(id:i64,tun:File)->bool{
     let Some(c)=get(id)else{return false};
@@ -292,12 +299,27 @@ async fn client_packets(mut tun:File,mut incoming:mpsc::Receiver<Vec<u8>>,outgoi
 }
 /// Reopen a closed path on its original protected socket when reachable.
 /// A new IP/network handle requires a new Android socket.
-async fn monitor_paths(conn:Connection,remote:SocketAddr,ips:[std::net::IpAddr;2],initial:noq::Path,second:noq::Path,c:Arc<ClientControl>)->Result<()>{
+async fn monitor_paths(conn:Connection,remote:SocketAddr,mut ips:[std::net::IpAddr;2],sockets:nshield_quic_lab::dual_socket::SocketControl,initial:noq::Path,second:noq::Path,c:Arc<ClientControl>)->Result<()>{
     let mut paths=[Some(initial),Some(second)];
     let mut totals=[0u64;4];
     let mut previous=[[0u64;2];2];
     let mut next_retry=[Instant::now();2];
     loop{
+        let replacement={let mut pending=c.replacement.lock().map_err(|_|invalid("socket replacement state"))?;std::mem::take(&mut *pending)};
+        for (i,socket) in replacement.into_iter().enumerate(){
+            if let Some(socket)=socket{
+                if let Ok(address)=sockets.replace(i,socket){
+                    // Keep the connection and TCP streams; retire only this
+                    // lane's obsolete path, then validate a new source IP.
+                    if let Some(path)=paths[i].take(){
+                        let stats=path.stats();let current=[stats.udp_tx.bytes,stats.udp_rx.bytes];
+                        for d in 0..2{totals[2*i+d]=totals[2*i+d].saturating_add(current[d].saturating_sub(previous[i][d]));}
+                        let _=path.close();
+                    }
+                    ips[i]=address.ip();previous[i]=[0;2];next_retry[i]=Instant::now();
+                }
+            }
+        }
         for i in 0..2{
             if let Some(path)=paths[i].as_ref(){
                 let stats=path.stats();
@@ -330,7 +352,7 @@ pub fn run_client(id:i64,sockets:[UdpSocket;2],remote:SocketAddr,host:String,tls
     let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move{
         let cfg=nshield_quic_lab::client_config_for(tls,ALPN)?;
-        let endpoint=nshield_quic_lab::dual_socket::endpoint(sockets)?;
+        let (endpoint,socket_control)=nshield_quic_lab::dual_socket::replaceable_endpoint(sockets)?;
         endpoint.set_default_client_config(cfg);
         let result=tokio::select!{
             result=async{
@@ -357,7 +379,7 @@ pub fn run_client(id:i64,sockets:[UdpSocket;2],remote:SocketAddr,host:String,tls
         r=recv_datagrams(conn.clone(),input_tx)=>r,
                     r=send_frames(send,output_rx,conn.clone())=>r,
                     r=client_packets(tun,input_rx,output_tx,conn.clone())=>r,
-                    r=monitor_paths(conn.clone(),remote,ips,first,second,c.clone())=>r,
+                    r=monitor_paths(conn.clone(),remote,ips,socket_control,first,second,c.clone())=>r,
                     _=conn.closed()=>Err(io::Error::other("QUIC tunnel ended").into()),
                 };
                 conn.close(0u32.into(),b"client ended");r

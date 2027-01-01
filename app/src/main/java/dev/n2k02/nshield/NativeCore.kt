@@ -8,6 +8,7 @@ object NativeCore {
     @JvmStatic external fun quicTraffic(id:Long):LongArray?
     @JvmStatic external fun stopQuic(id:Long)
     @JvmStatic external fun releaseQuic(id:Long)
+    @JvmStatic external fun replaceQuicSocket(id:Long,lane:Int,fd:Int):Boolean
     @JvmStatic external fun attachQuicTun(id:Long,fd:Int):Boolean
     @JvmStatic external fun runQuic(id:Long,wifi:Int,mobile:Int,host:String,address:String,leaf:ByteArray,ca:ByteArray,signer:NativeQuicSigner):Int
     @JvmStatic external fun runBonding(tun:Int,wifi:Int,mobile:Int,wifiWeight:Int,mobileWeight:Int):Int
