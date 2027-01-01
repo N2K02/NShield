@@ -22,6 +22,7 @@ class EmbeddedRelayService:Service(){
     private var boundHost:String?=null
     private var discovery:java.io.Closeable?=null
     private var restart=false
+    private var nextAdvertise=0L
     private val retry=Runnable{launchWorker()}
     @Volatile private var stopping=false
     private val poll=object:Runnable{
@@ -35,7 +36,9 @@ class EmbeddedRelayService:Service(){
                 return
             }
             val value=NativeCore.embeddedRelayStatus(token)
-            if(value in 1..2&&discovery==null){
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(value in 1..2&&discovery==null&&now>=nextAdvertise){
+                nextAdvertise=now+5000
                 val host=boundHost
                 val original=profile
                 if(host!=null&&original!=null){
@@ -119,7 +122,7 @@ class EmbeddedRelayService:Service(){
                 ?:parent.listFiles()?.filter{it.isDirectory&&File(it,"android.nshield-pairing.json").isFile}?.singleOrNull()
             if(legacy!=null&&!legacy.renameTo(dir)){fail("Relay identity migration failed.");return}
         }
-        boundHost=host;restart=false
+        boundHost=host;restart=false;nextAdvertise=0L
         profile=File(dir,"android.nshield-pairing.json")
         token=NativeCore.reserveEmbeddedRelay()
         if(token==0L){fail("Relay worker already reserved.");return}

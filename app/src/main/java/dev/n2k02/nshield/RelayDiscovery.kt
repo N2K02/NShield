@@ -32,7 +32,7 @@ internal object RelayDiscovery {
         val manager=context.getSystemService(NsdManager::class.java)?:return null
         val closed=AtomicBoolean(false)
         val info=NsdServiceInfo().apply{
-            serviceName=serviceName(ca);serviceType=TYPE;port=8443
+            serviceName=RelayDiscovery.serviceName(ca);serviceType=TYPE;port=8443
             setAttribute("addr",address)
         }
         val listener=object:NsdManager.RegistrationListener{
