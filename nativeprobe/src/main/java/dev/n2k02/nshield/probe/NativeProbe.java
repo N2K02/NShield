@@ -1,6 +1,7 @@
 package dev.n2k02.nshield.probe;
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
 import android.os.Bundle;
 import android.util.Log;
 import java.lang.reflect.Method;
@@ -8,11 +9,42 @@ import java.util.Arrays;
 
 /** Signed instrumentation of the installed APK's real JNI, no target library in fixture. */
 public final class NativeProbe extends Instrumentation {
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private boolean guardOnly=false;
+    @Override public void onCreate(Bundle args){super.onCreate(args);guardOnly=args!=null&&"true".equals(args.getString("guard"));start();}
+    /** Actual target's admission gate, read-only routing state. No test hook in product. */
+    private void guardCheck(boolean expectIdle) throws Exception {
+        Context context=getTargetContext();
+        Class<?> gate=context.getClassLoader().loadClass("dev.n2k02.nshield.NShieldUpdateAdmission");
+        Method preflight=gate.getMethod("preflight",Context.class);
+        Method acquire=gate.getMethod("tryAcquire",Context.class);
+        boolean idle=(Boolean)preflight.invoke(null,context);
+        check(idle==expectIdle,expectIdle?"known idle not proven":"unknown usage must block");
+        Object lease=acquire.invoke(null,context);
+        if(!expectIdle){check(lease==null,"unknown usage lease not allowed");return;}
+        check(lease!=null,"real host idle lease");
+        try{
+            check(!(Boolean)preflight.invoke(null,context),"second update cannot race lease");
+            check(acquire.invoke(null,context)==null,"exclusive update admission");
+            Method still=gate.getMethod("stillIdle",Context.class,lease.getClass());
+            check((Boolean)still.invoke(null,context,lease),"real final idle recheck");
+            Class<?> state=context.getClassLoader().loadClass("dev.n2k02.nshield.ShieldRun");
+            Object coordinator=state.getField("INSTANCE").get(null);
+            Object admission=state.getMethod("getAdmission").invoke(coordinator);
+            check(admission.getClass().getMethod("reserve",boolean.class).invoke(admission,true)==null,
+                "verified install lease blocks actual service-start reservation");
+        }finally{((AutoCloseable)lease).close();}
+        check((Boolean)preflight.invoke(null,context),"failed/abandoned lease closes and returns idle admission");
+    }
     private static void check(boolean b,String label){if(!b)throw new AssertionError(label);}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            if(guardOnly){
+                guardCheck(true);
+                result.putString("stream","\nNSHIELD_HOST_IDLE_LEASE_PASSED\n");
+                finish(Activity.RESULT_OK,result);return;
+            }
+            guardCheck(false);
             Class<?> bridge=getTargetContext().getClassLoader().loadClass("dev.n2k02.nshield.NativeCore");
             Method start=bridge.getMethod("startPlanningWorker"),stop=bridge.getMethod("stopPlanningWorker");
             check((Boolean)start.invoke(null),"worker start");

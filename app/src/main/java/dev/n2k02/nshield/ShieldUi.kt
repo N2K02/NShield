@@ -5,6 +5,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.foundation.Image
+import dev.n2k02.theme.N2K02SettingsGroup
+import dev.n2k02.theme.N2K02SettingsRow
+import dev.n2k02.theme.N2K02DashboardStatusChip
+import dev.n2k02.theme.N2K02DashboardTone
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -57,21 +61,12 @@ internal fun SectionHeading(text:String){
 
 @Composable
 internal fun SettingsTile(icon:ImageVector,title:String,description:String,onClick:()->Unit,enabled:Boolean=true){
-    ListItem(
-        headlineContent={Text(title)},
-        supportingContent={Text(description)},
-        leadingContent={Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(24.dp))},
-        trailingContent={Icon(Icons.Rounded.ChevronRight,null,tint=MaterialTheme.colorScheme.onSurfaceVariant)},
-        modifier=Modifier.clickable(enabled=enabled,onClick=onClick),
-        colors=ListItemDefaults.colors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)
-    )
+    N2K02SettingsRow(title=title,icon=icon,subtitle=description,enabled=enabled,onClick=onClick)
 }
 
 @Composable
-internal fun SettingsGroup(content:@Composable ColumnScope.()->Unit){
-    Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerLow,modifier=Modifier.fillMaxWidth()){
-        Column(content=content)
-    }
+internal fun SettingsGroup(title:String?=null,content:@Composable ColumnScope.()->Unit){
+    N2K02SettingsGroup(title=title,content=content)
 }
 
 @Composable
@@ -97,11 +92,7 @@ internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,by
 
 @Composable
 internal fun StatusPill(text:String,positive:Boolean){
-    Surface(color=if(positive)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape=RoundedCornerShape(50)){
-        Text(text,Modifier.padding(horizontal=10.dp,vertical=5.dp),style=MaterialTheme.typography.labelMedium,
-            color=if(positive)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    N2K02DashboardStatusChip(text=text,tone=if(positive)N2K02DashboardTone.GOOD else N2K02DashboardTone.NEUTRAL)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

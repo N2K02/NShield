@@ -12,7 +12,9 @@ class RunAdmissionTest{
         val g=RunAdmission();assertNull(g.tryLease(false,true));assertNull(g.tryLease(true,false))
         val active=g.claim(null,true)!!;assertNull(g.tryLease(true,true));g.finish(active)
         val lease=g.tryLease(true,true)!!;assertTrue(lease.stillIdle(true,true));assertFalse(lease.stillIdle(false,true))
-        assertNull(g.reserve(true));assertNull(g.claim(null,true));lease.close();assertNotNull(g.reserve(true))
+        assertTrue(g.installing());assertFalse(g.availableForInstall())
+        assertNull(g.reserve(true));assertNull(g.claim(null,true));lease.close();assertFalse(g.installing())
+        assertTrue(g.availableForInstall());assertNotNull(g.reserve(true));assertFalse(g.availableForInstall())
     }
     @Test fun staleCleanupAndDuplicateLeasesCannotAdmitConcurrentSession(){
         val g=RunAdmission();val one=g.reserve(true)!!;g.claim(one,true);g.finish(one)

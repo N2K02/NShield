@@ -44,3 +44,58 @@ tap('ON • Turn off');target('OFF • Turn on');healthy()
 shell(f'am force-stop {PKG}');launch();target('OFF • Turn on');healthy()
 assert shell('settings get secure mobile_data_preferred_uids')==before,'Unexpected route write'
 print('SIGNED_RUNTIME_PERSISTENCE_PASSED: native, ON replacement/restart, OFF restart, no service/route write')
+
+# Actual signed UI; both platform seeds must change control colors while dark
+# page/group surfaces remain charcoal. Test settings at larger font, not a mock.
+import os,json
+from collections import Counter
+from PIL import Image
+out=Path(os.environ['RUNNER_TEMP'])/'nshield-ui-screenshots';out.mkdir(exist_ok=True)
+palette=shell('settings get secure theme_customization_overlay_packages')
+font=shell('settings get system font_scale')
+def image(label):
+    data=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=30)
+    p=out/(label+'.png');p.write_bytes(data)
+    assert len(data)>10000
+    return Image.open(p).convert('RGB')
+def fill_color(label,shot):
+    matches=[n for n in nodes() if n.get('package')==PKG and label in (n.get('text'),n.get('content-desc'))]
+    assert matches,label
+    bounds=tuple(map(int,re.findall(r'\d+',matches[-1].get('bounds'))))
+    assert bounds[2]>bounds[0] and bounds[3]>bounds[1]
+    return Counter(shot.crop(bounds).getdata()).most_common(1)[0][0]
+def apply_seed(value):
+    p=json.dumps({'android.theme.customization.system_palette':value,'android.theme.customization.theme_style':'TONAL_SPOT'},separators=(',',':'))
+    shell("settings put secure theme_customization_overlay_packages '"+p+"'")
+def palette_frame(mode,seed,previous=None):
+    shell('cmd uimode night '+('yes' if mode=='dark' else 'no'));apply_seed(seed)
+    # Actual live theme changes may recreate the Activity. Wait for selected role to update.
+    for _ in range(20):
+        launch()
+        target('OFF • Turn on')
+        shot=image(mode+'-'+seed)
+        c=fill_color('OFF • Turn on',shot)
+        if c!=previous:
+            if mode=='dark':
+                count=Counter(shot.getdata())
+                assert count[(16,16,16)]>shot.width*shot.height*.07,'Missing neutral dark root'
+                assert sum(count[v] for v in [(28,28,28),(32,32,32),(37,37,37)])>shot.width*shot.height*.04,'Missing neutral cards'
+            return c
+        time.sleep(2)
+    raise AssertionError('System role did not update')
+try:
+    a=palette_frame('dark','006E3C')
+    b=palette_frame('dark','B3261E',a)
+    assert a!=b
+    a=palette_frame('light','006E3C')
+    b=palette_frame('light','B3261E',a)
+    assert a!=b
+    shell('cmd uimode night yes');shell('settings put system font_scale 1.5')
+    launch();tap('Settings');target('App connections');target('Shizuku');image('dark-large-settings')
+    print('NSHIELD_SIGNED_SYSTEM_PALETTES_LARGE_SETTINGS_OK',flush=True)
+finally:
+    if palette=='null':shell('settings delete secure theme_customization_overlay_packages')
+    else:shell("settings put secure theme_customization_overlay_packages '"+palette+"'")
+    if font=='null':shell('settings delete system font_scale')
+    else:shell('settings put system font_scale '+font)
+    shell('cmd uimode night no')

@@ -14,7 +14,10 @@ internal object LiveUpdater {
     private lateinit var app: Context
     private var instance: UpdaterController? = null
     val experimentalEnabled = MutableStateFlow(false)
-    val installGuard = UpdateInstallGuard { ShieldState.status.value == "Stopped" && !SystemRouting(app).pending }
+    // Manual installation retains user confirmation, but requires explicit OFF to
+    // prevent a pending persistent ON start from racing the system installer.
+    val installGuard = UpdateInstallGuard { !ShieldRun.enabled.value && ShieldRun.admission.availableForInstall() &&
+        ShieldState.status.value == "Stopped" && !SystemRouting(app).pending }
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -44,12 +47,12 @@ internal object LiveUpdater {
             experimentalEnabled = experimentalEnabled.value,
         ),
         offerPreferences = prefs(),
-    )
+    ).also { it.configureAutoInstall(NShieldUpdateAdmission.guard(app)) }
 
     val controller: UpdaterController get() = requireNotNull(instance)
 
     fun setExperimentalEnabled(enabled: Boolean) {
-        if (enabled == experimentalEnabled.value) return
+        if (enabled == experimentalEnabled.value || controller.autoInstallRunning.value) return
         controller.cancel()
         prefs().edit().putBoolean("experimentalEnabled", enabled).apply()
         experimentalEnabled.value = enabled

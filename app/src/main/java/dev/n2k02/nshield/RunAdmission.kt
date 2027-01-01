@@ -22,6 +22,8 @@ internal class RunAdmission {
     @Synchronized fun cancelPending(){if(!claimed)reservation=null}
     @Synchronized fun finish(token:Long){if(reservation==token){reservation=null;claimed=false}}
     @Synchronized fun runningOrQueued()=reservation!=null
+    @Synchronized fun availableForInstall()=reservation==null&&lease==null
+    @Synchronized fun installing()=lease!=null
     /** Active NShield route cannot be quiesced safely without verified external session idle proof.
      * Current host remains manual-only while route is active or journal unverified.
      * Desired ON is intentionally not mutated by install admission.

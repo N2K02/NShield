@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -24,6 +26,15 @@ android {
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
+val themeVersion = "0.1.0-exp-bbf520932885"
+val updaterVersion = "0.1.0-exp-f5b2db900457"
+val sharedHashes = mapOf(
+    "theme" to "dcb9757972cdc9c35683446157456371b9269a3ceb307e1c4f830e2b3878b812",
+    "updater" to "c0e408f754269ff56a32f541b53ec6b8178c3f95a1398bb4c5550e55590b6fa4"
+)
+configurations.configureEach {
+    resolutionStrategy.force("dev.n2k02:theme:$themeVersion", "dev.n2k02:updater:$updaterVersion")
+}
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3:1.6.0-alpha03")
@@ -31,18 +42,31 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("dev.n2k02:theme:0.1.21")
-    implementation("dev.n2k02:updater:0.1.52")
+    implementation("dev.n2k02:theme:$themeVersion") { version { strictly(themeVersion) } }
+    implementation("dev.n2k02:updater:$updaterVersion") { version { strictly(updaterVersion) } }
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
 }
 val verifySharedUpdaterVersion = tasks.register("verifySharedUpdaterVersion") {
     doLast {
+        // Resolve the original published AAR (not a transformed Gradle cache output).
+        for ((module, expected) in sharedHashes) {
+            val version = if (module == "theme") themeVersion else updaterVersion
+            val dependency = dependencies.create("dev.n2k02:$module:$version@aar")
+            val original = configurations.detachedConfiguration(dependency).apply { isTransitive = false }.singleFile
+            val digest = MessageDigest.getInstance("SHA-256")
+            original.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            check(actual == expected) { "Shared $module original AAR SHA-256 mismatch: $actual" }
+        }
         for (name in listOf("debugCompileClasspath", "debugRuntimeClasspath", "releaseCompileClasspath", "releaseRuntimeClasspath")) {
             val modules = configurations.getByName(name).incoming.resolutionResult.allComponents.mapNotNull { it.moduleVersion }
             val pins = modules.filter { it.group == "dev.n2k02" && it.name in setOf("theme", "updater") }.associate { it.name to it.version }
-            check(pins == mapOf("theme" to "0.1.21", "updater" to "0.1.52")) { "Shared library pins changed: " + pins }
+            check(pins == mapOf("theme" to themeVersion, "updater" to updaterVersion)) { "Shared library pins changed: " + pins }
             check(modules.filter { it.group == "androidx.compose.material3" && it.name in setOf("material3", "material3-android") }.all { it.version == "1.6.0-alpha03" })
         }
     }

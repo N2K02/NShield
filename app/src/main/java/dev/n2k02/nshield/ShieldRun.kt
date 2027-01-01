@@ -33,6 +33,7 @@ internal object ShieldRun{
     @Synchronized fun request(c:Context,foreground:Boolean=false){
         init(c)
         if(!enabled.value||admission.runningOrQueued()||ShieldState.nativeActive.value)return
+        if(admission.installing()){pending.value="Waiting for verified update installation";return}
         val now=android.os.SystemClock.elapsedRealtime()
         if(!foreground&&lastAttempt!=0L&&now-lastAttempt<15_000)return
         lastAttempt=now
@@ -76,7 +77,7 @@ class ResumeShieldReceiver:BroadcastReceiver(){
 
 class NShieldApplication:android.app.Application(){
     override fun onCreate(){
-        super.onCreate();ShieldRun.init(this)
+        super.onCreate();ShieldRun.init(this);LiveUpdater.init(this)
         val handler=android.os.Handler(android.os.Looper.getMainLooper())
         // Reuse existing authorization signal; no permission request here.
         runCatching{rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(rikka.shizuku.Shizuku.OnBinderReceivedListener{

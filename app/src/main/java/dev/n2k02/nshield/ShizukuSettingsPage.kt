@@ -69,11 +69,11 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
                 if(state!=null&&!ready)OutlinedButton(enabled=!busy,onClick={
                     runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://shizuku.rikka.app/guide/setup/")))}
                 },modifier=Modifier.fillMaxWidth()){Text("Shizuku setup guide")}
-                if(ready&&state?.usageGranted!=true){
+                if(state!=null&&!state.usageGranted){
                     OutlinedButton(enabled=!busy,onClick={
                         runCatching{context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))}
-                    },modifier=Modifier.fillMaxWidth()){Text("Enable adaptive allocation")}
-                    Text("Allows demand-aware allocation and automatic adjustments while NShield runs. Without it, the original safe allocation remains active. Optional.",style=MaterialTheme.typography.bodySmall)
+                    },modifier=Modifier.fillMaxWidth()){Text("Allow Usage Access")}
+                    Text("Usage Access provides foreground evidence for safe routing changes and automatic installation. Without it, NShield will not initiate new routing changes or install automatically.",style=MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(enabled=!busy,onClick=onRefresh,modifier=Modifier.fillMaxWidth()){Text("Refresh connection status")}
                 Text("Android system routing • No VPN",style=MaterialTheme.typography.bodySmall)

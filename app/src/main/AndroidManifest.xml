@@ -22,7 +22,7 @@
         <package android:name="dev.n2k02.localadb"/>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
-    <application android:name=".NShieldApplication" android:allowBackup="false" android:label="NShield" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
+    <application android:name=".NShieldApplication" android:allowBackup="false" android:label="NShield" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/NShieldWindowTheme" android:usesCleartextTraffic="false">
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="true" android:exported="true"

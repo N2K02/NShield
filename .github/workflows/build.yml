@@ -170,6 +170,7 @@ jobs:
       - name: Build APK
         env:
           SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
           N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
           N2K02_PACKAGES_USER: ${{ secrets.N2K02_PACKAGES_TOKEN && 'N2K02' || github.actor }}
         run: |
@@ -182,6 +183,14 @@ jobs:
             echo "::error title=Build failed::$msg"
             exit 1
           }
+          # Real lower-version host from this exact source; only the emulator receives it.
+          cp "$APK_INPUT" "$RUNNER_TEMP/nshield-primary-unsigned.apk"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 .github/scripts/select-update-fixture.py "$VERSION_CODE" > "$RUNNER_TEMP/nshield-auto-fixture.json"
+          FIXTURE_CODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fixtureCode"])' "$RUNNER_TEMP/nshield-auto-fixture.json")
+          gradle --no-daemon :app:assembleDebug -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$FIXTURE_CODE" -PappVersionSuffix=-experimental.0
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/nshield-auto-unsigned.apk"
+          APK_INPUT="$RUNNER_TEMP/nshield-primary-unsigned.apk"
           # Sign with the app's private key. It is stored encrypted in signing/keys.tar.enc and
           # unlocked with the SIGNING_PASSPHRASE repository secret, only for this step.
           # Key rotation: Android 9+ moves from the old (public test) key to the private key with
@@ -216,6 +225,11 @@ jobs:
             --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
             --lineage "$K/lineage" --rotation-min-sdk-version 28 \
             --out "$RUNNER_TEMP/nshield-native-probe.apk" nativeprobe/build/outputs/apk/debug/nativeprobe-debug.apk
+          "$BT/apksigner" sign \
+            --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
+            --lineage "$K/lineage" --rotation-min-sdk-version 28 \
+            --out "$RUNNER_TEMP/nshield-auto-host.apk" "$RUNNER_TEMP/nshield-auto-unsigned.apk"
           rm -rf "$K"
           "$BT/zipalign" -c -P 16 4 "${APK_NAME:-$APP-$VERSION}.apk"
           "$BT/apksigner" verify --print-certs "${APK_NAME:-$APP-$VERSION}.apk" | grep -E "Signer.*(DN|SHA-256 digest)"
@@ -227,16 +241,37 @@ jobs:
           BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
           "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/nshield-badging.txt"
           python3 .github/scripts/verify-apk.py "$APK" "$RUNNER_TEMP/nshield-badging.txt" "$VERSION$VERSION_SUFFIX" "$VERSION_CODE"
-      - name: Enable hardware acceleration for signed emulator
-        run: sudo chmod 666 /dev/kvm
+          "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/nshield-manifest.txt"
+          python3 .github/scripts/verify-shared-apk.py "$APK" "$RUNNER_TEMP/nshield-manifest.txt"
+      - name: Prepare official Shizuku and UI tools for isolated signed emulator
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          python3 -m venv "$RUNNER_TEMP/nshield-ui-python"
+          "$RUNNER_TEMP/nshield-ui-python/bin/pip" install --disable-pip-version-check Pillow==11.3.0
+          curl --fail --location --silent --show-error --retry 2 --max-time 90 \
+            https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk \
+            -o "$RUNNER_TEMP/nshield-shizuku.apk"
+          printf '%s  %s\n' '6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f' "$RUNNER_TEMP/nshield-shizuku.apk" | sha256sum -c -
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify "$RUNNER_TEMP/nshield-shizuku.apk"
       - name: Verify actual signed APK native and persistent lifecycle
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
-          target: default
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: python3 .github/scripts/signed-smoke.py "${APK_NAME:-$APP-$VERSION}.apk" "$RUNNER_TEMP/nshield-native-probe.apk"
+          target: google_apis
+          emulator-options: -feature -WiFiPacketStream -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            "$RUNNER_TEMP/nshield-ui-python/bin/python" .github/scripts/signed-smoke.py "${APK_NAME:-$APP-$VERSION}.apk" "$RUNNER_TEMP/nshield-native-probe.apk"
+            python3 .github/scripts/verify-nshield-self-update.py "$RUNNER_TEMP/nshield-auto-host.apk" "$RUNNER_TEMP/nshield-auto-fixture.json" "$RUNNER_TEMP/nshield-shizuku.apk"
+      - name: Retain signed UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nshield-signed-ui
+          path: ${{ runner.temp }}/nshield-ui-screenshots/
+          if-no-files-found: warn
 
       - name: Upload APK (workflow artifact)
         uses: actions/upload-artifact@v7

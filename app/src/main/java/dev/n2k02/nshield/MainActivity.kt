@@ -24,7 +24,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import dev.n2k02.theme.N2K02Theme
-import dev.n2k02.updater.N2K02UpdatePage
+import dev.n2k02.theme.N2K02DashboardTheme
+import dev.n2k02.theme.N2K02SettingsDivider
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import dev.n2k02.updater.N2K02UpdateScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +74,16 @@ class MainActivity : ComponentActivity() {
         LegacyTransportCleanup.start(applicationContext)
         ShieldRun.init(this)
         LiveUpdater.init(this)
-        setContent { N2K02Theme { Screen() } }
+        setContent { N2K02Theme { N2K02DashboardTheme {
+            val light=MaterialTheme.colorScheme.background.luminance()>0.5f
+            SideEffect {
+                WindowCompat.getInsetsController(window,window.decorView).apply {
+                    isAppearanceLightStatusBars=light
+                    isAppearanceLightNavigationBars=light
+                }
+            }
+            Screen()
+        } } }
     }
     override fun onResume() { super.onResume(); LiveUpdater.onResume(this); ShieldRun.request(this,foreground=true) }
 
@@ -166,7 +180,13 @@ class MainActivity : ComponentActivity() {
             when(page){
                 "Updates"->{
                     val experimental by LiveUpdater.experimentalEnabled.collectAsState()
-                    N2K02UpdatePage(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.padding(pad),experimentalEnabled=experimental,onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
+                    val installing by LiveUpdater.controller.autoInstallRunning.collectAsState()
+                    Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())){
+                        Text("Automatic updates require restored, safely idle routing. Active or uncertain sessions need manual installation after turning NShield OFF. A pending ON setting survives replacement.",
+                            Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodySmall,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        N2K02UpdateScreen(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.fillMaxWidth(),experimentalEnabled=experimental,onExperimentalEnabledChange={ if(!installing)LiveUpdater.setExperimentalEnabled(it) })
+                    }
                 }
                 "App connections"->AppConnectionsPage(excluded,editable=!needsStop&&!busy,onToggle={pkg,enabled->
                     if(!needsStop&&!busy){
@@ -178,10 +198,14 @@ class MainActivity : ComponentActivity() {
                 else->Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                     when(page){
                         "Settings"->{
-                            SettingsGroup{
+                            SettingsGroup("Connections"){
                                 SettingsTile(Icons.Rounded.Apps,"App connections","${excluded.size} opted out",{page="App connections"})
+                                N2K02SettingsDivider()
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
+                            }
+                            SettingsGroup("Maintenance"){
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
+                                N2K02SettingsDivider()
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
                         }
@@ -219,9 +243,14 @@ class MainActivity : ComponentActivity() {
                                     Text("Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifi,0.0,0,Modifier.weight(1f),wt,true)
-                                LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.weight(1f),mt,true)
+                            BoxWithConstraints(Modifier.fillMaxWidth()){
+                                if(maxWidth<340.dp||LocalDensity.current.fontScale>1.2f)Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifi,0.0,0,Modifier.fillMaxWidth(),wt,true)
+                                    LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.fillMaxWidth(),mt,true)
+                                }else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    LinkTile("Wi-Fi",Icons.Rounded.Wifi,wifi,0.0,0,Modifier.weight(1f),wt,true)
+                                    LinkTile("Mobile",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.weight(1f),mt,true)
+                                }
                             }
                             if(active)SettingsGroup{
                                 StatusTile("Internet",health,health.contains("reachable",true))
