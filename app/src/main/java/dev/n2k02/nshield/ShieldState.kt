@@ -22,7 +22,7 @@ object ShieldState {
     }
 }
 object AppSelection {
-    fun sanitize(raw:Set<String>,self:String):Set<String> = raw.asSequence().filter { it!=self && it.length in 1..255 && it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) }.sorted().take(256).toSet()
+    fun sanitize(raw:Set<String>,self:String):Set<String> = raw.asSequence().filter { it!=self && it.length in 1..255 && it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) }.sorted().take(10000).toSet()
 }
 
 /** No application is excluded by default.

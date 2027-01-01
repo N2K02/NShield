@@ -23,7 +23,7 @@ class NetworkGrantService : Binder() {
         val identity=Binder.clearCallingIdentity()
         val lookup=try{boundedCommand(listOf("/system/bin/pm","list","packages","--user","0","--uid",caller.toString()),4096)}finally{Binder.restoreCallingIdentity(identity)}
         if(lookup.output==null)throw SecurityException("Caller package lookup unavailable")
-        if(!AuditCallerPolicy.matches(lookup.output))throw SecurityException("Caller package not authorized")
+        if(!AuditCallerPolicy.matches(lookup.output,caller))throw SecurityException("Caller package not authorized")
         if(code==AUDIT){
             val start=data.dataPosition()
             check(data.dataAvail() in 8..16400)
@@ -86,7 +86,7 @@ class NetworkGrantService : Binder() {
         finally{p.destroyForcibly();reader.interrupt()}
     }
     companion object {
-        const val PROTOCOL_VERSION=5
+        const val PROTOCOL_VERSION=6
         const val DESCRIPTOR="dev.n2k02.nshield.NetworkGrantService"
         const val GRANT=FIRST_CALL_TRANSACTION+1
         const val AUDIT=FIRST_CALL_TRANSACTION+2

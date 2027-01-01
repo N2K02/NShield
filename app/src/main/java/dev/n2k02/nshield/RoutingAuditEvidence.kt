@@ -139,9 +139,11 @@ internal object RoutingAuditParser {
 
 /** Exact package match; reject shared UID, malformed or empty shell output. */
 internal object AuditCallerPolicy{
-    fun matches(output:String):Boolean{
-        if(output.length>4096)return false
+    fun matches(output:String,callerUid:Int):Boolean{
+        if(output.length>4096||callerUid !in 10000..19999)return false
         val lines=output.lineSequence().map{it.trim()}.filter{it.isNotEmpty()}.toList()
-        return lines==listOf("package:dev.n2k02.nshield")
+        // AOSP --uid implicitly enables -U. Require exactly one package and
+        // the actual Binder caller UID, not a caller-supplied value.
+        return lines==listOf("package:dev.n2k02.nshield uid:"+callerUid)
     }
 }

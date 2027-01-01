@@ -106,29 +106,8 @@ class SystemRouting(private val context:Context) {
         val pm=context.packageManager
         return packages.mapNotNull{pkg->
             val info=runCatching{pm.getApplicationInfo(pkg,0)}.getOrNull()?:return@mapNotNull null
-            val uid=info.uid
-            // Reject system, secondary-user and shared UIDs; no routing other
-            // apps accidentally through an aliased UID.
-            if(uid !in 10000..19999 || uid==Process.myUid()||
-                pm.getPackagesForUid(uid)?.toSet()!=setOf(pkg))null else uid
+            runCatching{AppCatalog.eligibleUid(pm,info)}.getOrNull()
         }.toSet()
-    }
-    /** Read-only snapshot for the app list. Never modifies the policy. */
-    internal fun appRoutingSnapshot():AppRoutingSnapshot = synchronized(policyLock){
-        val cm=context.getSystemService(ConnectivityManager::class.java)
-        val caps=cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}
-        val normal=when{
-            caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)->AppConnection.UNKNOWN
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->AppConnection.WIFI
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->AppConnection.MOBILE
-            else->AppConnection.UNKNOWN
-        }
-        val preferred=runCatching{UidPreference.parse(read())}.getOrNull()
-        val plan=ShieldState.routePlan.value
-        val active=ShieldState.nativeActive.value
-        val stable=active&&ShieldState.status.value=="System routing active"&&plan?.settingsVerified==true&&journalMatches()&&normal==AppConnection.WIFI
-        val managed=if(stable)plan!!.apps.filter{it.preference==RoutePreference.MOBILE}.map{it.pkg}.toSet()else emptySet()
-        AppRoutingSnapshot(preferred,normal,managed,(pending||active)&&!stable)
     }
     /** Initial app-count distribution, weighted by Android's advertised link
      * estimates. No rate or byte limits. No auto rewrite of existing sockets. */
@@ -146,10 +125,8 @@ class SystemRouting(private val context:Context) {
             val defaultBefore=cm.activeNetwork
             val mobileNetwork=ParallelLinkProbe.mobileNetwork(cm)
             val cell=mobileNetwork?.let{cm.getNetworkCapabilities(it)?.linkDownstreamBandwidthKbps}?:0
-            val pm=context.packageManager
-            val packages=pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
-                .map{it.activityInfo.packageName}.distinct().filter{it !in excluded&&it!=context.packageName}
-            val byUid=packages.mapNotNull{p->selectionUids(setOf(p)).singleOrNull()?.let{it to p}}.toMap()
+            val byUid=AppCatalog.candidates(context,excluded)
+            ShieldState.log("Accelerator inventory: eligible="+byUid.size+" optedOut="+excluded.size)
             if(byUid.size<2)return@synchronized "At least two eligible non-excluded apps are needed."
             val before=read()
             val existing=UidPreference.parse(before)?:return@synchronized "Existing policy could not be safely parsed."
