@@ -99,37 +99,24 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertIn('"Network diagnostics"->NetworkDiagnosticsPage(permission,busy)', navigation)
         self.assertIn('if(page=="Settings")"Home" else "Settings"', navigation)
 
-    def test_native_engine_isolated_from_opt_in_bonding_vpn(self):
+    def test_local_rust_engine_no_external_sdk_or_vpn(self):
         src = ROOT / 'app/src/main'
-        import xml.etree.ElementTree as ET
-        manifest = ET.parse(src / 'AndroidManifest.xml').getroot()
-        android = '{http://schemas.android.com/apk/res/android}'
-        vpn = [s for s in manifest.findall('application/service')
-               if s.get(android + 'permission') == 'android.permission.BIND_VPN_SERVICE']
-        self.assertEqual(len(vpn), 1)
-        self.assertEqual(vpn[0].get(android + 'name'), '.BondingLabService')
-        self.assertTrue(any(m.get(android + 'name') == 'android.net.VpnService.SUPPORTS_ALWAYS_ON'
-                            and m.get(android + 'value') == 'false' for m in vpn[0].findall('meta-data')))
-        lab = (src / 'java/dev/n2k02/nshield/BondingLabService.kt').read_text()
-        self.assertIn('.addRoute("10.77.0.1",32)', lab)
-        self.assertIn('if(internet){', lab)
-        self.assertIn('wifi.tls.applicationProtocol==BondingLaunch.INTERNET_ALPN&&mobile.tls.applicationProtocol==BondingLaunch.INTERNET_ALPN', lab)
-        self.assertIn('builder.addRoute("0.0.0.0",0)', lab)
-        self.assertIn('BondingPreferences.load(this)', lab)
-        self.assertIn('SSLHandshakeException("Relay does not support IPv4 internet egress")', lab)
-        self.assertIn('check(protect(raw))', lab)
-        self.assertIn('network.bindSocket(raw)', lab)
-        self.assertIn('endpointIdentificationAlgorithm="HTTPS"', lab)
-        self.assertIn('prepare(this)!=null', lab)
-        self.assertIn('network.getAllByName(config.host)', lab)
-        self.assertIn('RelayDiscovery.find(this,BondingPreferences.quicCa(this,config))', lab)
-        self.assertIn('connect(network,address,config.host,port,context,internet)', lab)
-        self.assertIn('NativeCore.runQuic(id,wifiFd,mobileFd,config.host,remote', lab)
-        self.assertIn('if(!ready||stopping)return false\n            BondingPreferences.rememberAddress', lab)
-        relay = (src / 'java/dev/n2k02/nshield/EmbeddedRelayService.kt').read_text()
-        self.assertIn('File(parent,"stable")', relay)
-        self.assertIn('NativeCore.stopEmbeddedRelay(token)', relay)
-        self.assertNotIn('mqvpn', (ROOT / 'app/build.gradle.kts').read_text())
+        self.assertNotIn('BIND_VPN_SERVICE', (src / 'AndroidManifest.xml').read_text())
+        build = (ROOT / 'app/build.gradle.kts').read_text()
+        manifest = (src / 'AndroidManifest.xml').read_text()
+        for unwanted in ('EmbeddedRelayService', 'BondingLabService', 'ACCESS_LOCAL_NETWORK', 'android.hardware.camera'):
+            self.assertNotIn(unwanted, manifest)
+        for unwanted in ('mqvpn', 'zxing'):
+            self.assertNotIn(unwanted, build)
+        navigation = (src / 'java/dev/n2k02/nshield/MainActivity.kt').read_text()
+        for unwanted in ('Bonding lab', 'Relay server', 'VpnService', 'RelayLaunch'):
+            self.assertNotIn(unwanted, navigation)
+        native = (ROOT / 'native/Cargo.toml').read_text()
+        for unwanted in ('noq', 'rustls', 'smoltcp', 'rcgen', 'quic-lab'):
+            self.assertNotIn(unwanted, native)
+        self.assertFalse((ROOT / 'native/src/bin/nshield-relay.rs').exists())
+        self.assertFalse((ROOT / 'quic-lab/Cargo.toml').exists())
+        self.assertFalse((ROOT / 'relay/Cargo.toml').exists())
         engine = (ROOT / 'native/src/local_engine.rs').read_text()
         self.assertIn('sync_channel(8)', engine)
         self.assertNotIn('TcpListener', engine)

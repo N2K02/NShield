@@ -1,10 +1,6 @@
 package dev.n2k02.nshield
 
 import android.content.Intent
-import android.app.Activity
-import android.net.VpnService
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import android.net.ConnectivityManager
@@ -39,15 +35,13 @@ class MainActivity : ComponentActivity() {
         ShieldState.log("Stop requested")
         val routing=SystemRouting(this)
         // Native service onDestroy cancels its session and restores its own journal.
-        stopService(Intent(this,EmbeddedRelayService::class.java))
-        stopService(Intent(this,BondingLabService::class.java))
         val nativeStopped=stopService(Intent(this,NativeRoutingService::class.java))
-        if(!nativeStopped&&!ShieldState.nativeActive.value&&!ShieldState.bondingLabActive.value&&!ShieldState.embeddedRelayActive.value){
+        if(!nativeStopped&&!ShieldState.nativeActive.value){
             // Recover a stale startup status if Android has no corresponding service.
             ShieldState.status.value="Stopped"
         }
         val settled=kotlinx.coroutines.withTimeoutOrNull(12_000){
-            while(ShieldState.embeddedRelayActive.value||ShieldState.bondingLabActive.value||!StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value))delay(100)
+            while(!StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value))delay(100)
             true
         }?:false
         if(!settled){
@@ -68,7 +62,7 @@ class MainActivity : ComponentActivity() {
         return complete
     }
     private fun startNative(){
-        if(ShieldState.status.value!="Stopped"||ShieldState.embeddedRelayActive.value||ShieldState.bondingLabActive.value||SystemRouting(this).pending)return
+        if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
         if(!SystemRouting(this).permitted||!PrivilegeAudit.authorized()){
             ShieldState.notice.value=PrivilegeAudit.snapshot(this).detail;return
         }
@@ -96,10 +90,6 @@ class MainActivity : ComponentActivity() {
         val scope=rememberCoroutineScope()
         val status by ShieldState.status.collectAsState()
         val active by ShieldState.nativeActive.collectAsState()
-        val labActive by ShieldState.bondingLabActive.collectAsState()
-        val relayActive by ShieldState.embeddedRelayActive.collectAsState()
-        val relayStatus by ShieldState.embeddedRelayStatus.collectAsState()
-        val relayProfile by ShieldState.embeddedRelayProfile.collectAsState()
         val wifi by ShieldState.wifiReady.collectAsState()
         val mobile by ShieldState.mobileReady.collectAsState()
         val wt by ShieldState.nativeWifi.collectAsState()
@@ -109,17 +99,7 @@ class MainActivity : ComponentActivity() {
         val notice by ShieldState.notice.collectAsState()
         val audit by ShieldState.frameworkAudit.collectAsState()
         val ready=permission?.ready==true
-        val paired=BondingPreferences.load(this@MainActivity)
-        val bondingApproved=BondingPreferences.internetApproved(this@MainActivity)
-        val automaticBonding=paired!=null&&bondingApproved&&android.os.Build.VERSION.SDK_INT>=29
-        var pendingBonding by remember{mutableStateOf<BondingConfig?>(null)}
-        val vpnConsent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
-            val config=pendingBonding;pendingBonding=null
-            if(result.resultCode==Activity.RESULT_OK&&config!=null){
-                if(!BondingLaunch.start(this@MainActivity,config,true))ShieldState.notice.value="Could not start bonding."
-            }
-        }
-        val needsStop=relayActive||labActive||StopPolicy.needsStop(status,active,pending)
+        val needsStop=StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
         LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections"}
@@ -165,26 +145,10 @@ class MainActivity : ComponentActivity() {
                 finally{busy=false}
             }
         }
-        fun startAutomatic(){
-            when(AcceleratorMode.choose(true,BondingLaunch.existingVpn(this@MainActivity),paired!=null,bondingApproved,android.os.Build.VERSION.SDK_INT>=29,ready)){
-                                            AcceleratorMode.Choice.BLOCKED->ShieldState.notice.value="Stop the existing VPN first."
-                                            AcceleratorMode.Choice.SYSTEM->startNative()
-                                            AcceleratorMode.Choice.RELAY->{if(!RelayLaunch.start(this@MainActivity))ShieldState.notice.value="Relay cannot start. Check setup."}
-                                            AcceleratorMode.Choice.BONDING->paired?.let{c->
-                                                val intent=VpnService.prepare(this@MainActivity)
-                                                if(intent==null){if(!BondingLaunch.start(this@MainActivity,c,true))ShieldState.notice.value="Could not start bonding."}
-                                                else{pendingBonding=c;vpnConsent.launch(intent)}
-                                            }
-                                        }
-        }
-        val localConsent=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
-            if(!granted)ShieldState.notice.value="Local relay discovery requires local network permission. Remote connections may still work."
-            startAutomatic()
-        }
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Icon(when(page){"Home"->Icons.Rounded.Home;"App connections"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Bonding lab"->Icons.Rounded.Speed;"Relay server"->Icons.Rounded.Share;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"App connections"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
                 Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
@@ -212,15 +176,11 @@ class MainActivity : ComponentActivity() {
                             SettingsGroup{
                                 SettingsTile(Icons.Rounded.Apps,"App connections","${excluded.size} opted out",{page="App connections"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
-                                SettingsTile(Icons.Rounded.Share,"Relay server",if(relayActive)relayStatus else "Starts automatically with nShield",{page="Relay server"})
-                                SettingsTile(Icons.Rounded.Speed,"Bonding lab","Optional one-time relay setup",{page="Bonding lab"})
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
                         }
                         "Network diagnostics"->NetworkDiagnosticsPage(permission,busy)
-                        "Bonding lab"->BondingLabPage(editable=!needsStop&&!busy,onStop={stop()})
-                        "Relay server"->EmbeddedRelayPage(editable=!needsStop&&!busy,onStop={stop()})
                         "Shizuku"->{
                             ShizukuSettingsPage(permission,busy,
                                 onRefresh={refresh++},
@@ -239,26 +199,18 @@ class MainActivity : ComponentActivity() {
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                         Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
                                         Spacer(Modifier.weight(1f))
-                                        StatusPill(if(automaticBonding)"Relay paired" else if(ready)"Shizuku ready" else if(NativeCore.available)"Relay available" else "Setup required",automaticBonding||ready||NativeCore.available)
+                                        StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                                     Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
-                                    Button(onClick={
-                                        if(needsStop)stop()
-                                        else if(!RelayDiscovery.permitted(this@MainActivity))localConsent.launch(RelayDiscovery.PERMISSION)
-                                        else startAutomatic()
-                                    },enabled=!busy&&pendingBonding==null&&(needsStop||automaticBonding||NativeCore.available&&permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else "Start")
+                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
                                     }
-                                    Text(if(relayActive&&active)"Native accelerator + private relay" else if(relayActive)"Private relay server • No VPN" else if(labActive)when(status){"Multipath QUIC active","Multipath QUIC recovering"->"Multipath QUIC • VPN";"IPv4 bonding active"->"IPv4 bonding • VPN";else->"Private bonding lab • VPN"} else if(automaticBonding)"Automatic relay bonding" else if(ready)"Automatic system routing + relay" else "Automatic private relay • No VPN",style=MaterialTheme.typography.bodyMedium)
-                                    if(relayActive){
-                                        Text(relayStatus,style=MaterialTheme.typography.bodySmall)
-                                        FilledTonalButton(onClick={page="Relay server"},enabled=relayProfile!=null,modifier=Modifier.fillMaxWidth()){Text("Pair another device")}
-                                    }
+                                    Text("Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

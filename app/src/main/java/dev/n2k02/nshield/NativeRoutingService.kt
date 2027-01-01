@@ -22,7 +22,6 @@ class NativeRoutingService:Service(){
     private var job:Job?=null
     private var alive=false
     private var ownJournal=false
-    private var ownsRelay=false
     private lateinit var routing:SystemRouting
     private val death=Shizuku.OnBinderDeadListener{handler.post{if(alive){ShieldState.notice.value="Shizuku disconnected; restoring routing";job?.cancel()}}}
     override fun onBind(intent:Intent?):IBinder?=null
@@ -53,7 +52,6 @@ class NativeRoutingService:Service(){
             Shizuku.addBinderDeadListener(death)
             request(NetworkCapabilities.TRANSPORT_WIFI)
             request(NetworkCapabilities.TRANSPORT_CELLULAR)
-            ownsRelay=RelayLaunch.start(this,companion=true)
             job=scope.launch(start=CoroutineStart.UNDISPATCHED){session()}
         }catch(e:Exception){
             ShieldState.notice.value="Could not start system acceleration: "+e.javaClass.simpleName
@@ -269,7 +267,6 @@ class NativeRoutingService:Service(){
     }
     private fun cleanup(){
         alive=false
-        if(ownsRelay){ownsRelay=false;stopService(Intent(this,EmbeddedRelayService::class.java))}
         if(NativeCore.available)NativeCore.stopLocalServer()
         runCatching{Shizuku.removeBinderDeadListener(death)}
         leases.forEach{runCatching{cm.unregisterNetworkCallback(it)}};leases.clear()
