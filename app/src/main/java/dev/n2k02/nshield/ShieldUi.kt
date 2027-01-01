@@ -53,6 +53,27 @@ internal object TrafficMetrics {
     fun speed(value:Double)=String.format(Locale.ROOT,"%.1f Mbps",value.takeIf{it.isFinite()&&it>=0.0}?:0.0)
 }
 
+internal object HomePowerPolicy {
+    fun canToggle(changing:Boolean,desiredEnabled:Boolean,needsStop:Boolean):Boolean =
+        !changing && (desiredEnabled || !needsStop)
+}
+
+@Composable
+internal fun HomeHeading(text:String){
+    Text(text,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+}
+
+@Composable
+internal fun HomeTrafficMetric(label:String,icon:ImageVector,rate:Double?,modifier:Modifier=Modifier){
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Icon(icon,null,modifier=Modifier.size(18.dp),tint=MaterialTheme.colorScheme.primary)
+            Text(label,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(rate?.let{TrafficMetrics.speed(it)}?:"— Mbps",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+    }
+}
+
 @Composable
 internal fun SectionHeading(text:String){
     Text(text,Modifier.padding(start=12.dp,top=12.dp,bottom=4.dp),style=MaterialTheme.typography.labelLarge,

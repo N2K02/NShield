@@ -25,11 +25,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import dev.n2k02.theme.N2K02Theme
 import dev.n2k02.theme.N2K02DashboardTheme
-import dev.n2k02.theme.N2K02DashboardToggle
 import dev.n2k02.theme.N2K02SettingsDivider
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import dev.n2k02.updater.N2K02UpdateScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +98,7 @@ class MainActivity : ComponentActivity() {
         var permission by remember{mutableStateOf<PrivilegeState?>(null)}
         var refresh by remember{mutableIntStateOf(0)}
         var busy by remember{mutableStateOf(false)}
+        var detailsExpanded by rememberSaveable{mutableStateOf(false)}
         var pending by remember{mutableStateOf(routing.pending)}
         val scope=rememberCoroutineScope()
         val desiredEnabled by ShieldRun.enabled.collectAsState()
@@ -200,12 +202,11 @@ class MainActivity : ComponentActivity() {
             when(page){
                 "Updates"->{
                     val experimental by LiveUpdater.experimentalEnabled.collectAsState()
-                    val installing by LiveUpdater.controller.autoInstallRunning.collectAsState()
                     Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())){
-                        Text("Automatic updates require restored, safely idle routing. Active or uncertain sessions need manual installation after turning NShield OFF. A pending ON setting survives replacement.",
+                        Text("Turn NShield OFF and restore routing before manually installing an update.",
                             Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodySmall,
                             color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        N2K02UpdateScreen(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.fillMaxWidth(),experimentalEnabled=experimental,onExperimentalEnabledChange={ if(!installing)LiveUpdater.setExperimentalEnabled(it) })
+                        N2K02UpdateScreen(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.fillMaxWidth(),experimentalEnabled=experimental,onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
                     }
                 }
                 "App connections"->AppConnectionsPage(excluded,editable=!needsStop&&!busy,onToggle={pkg,enabled->
@@ -215,7 +216,7 @@ class MainActivity : ComponentActivity() {
                         else ShieldState.notice.value="Could not save app selection."
                     }
                 },modifier=Modifier.padding(pad))
-                else->Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                else->Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     when(page){
                         "Settings"->{
                             SettingsGroup("Connections"){
@@ -250,42 +251,43 @@ class MainActivity : ComponentActivity() {
                             val shownMobile=if(mobileSingle)wifiOnlyReading?.validated==true else mobile
                             val shownMt=if(mobileSingle)wifiOnlyReading?.traffic else mt
                             val rates=TrafficMetrics.combined(shownWt,if(wifiSingle)null else shownMt)
-                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)){
-                                Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                        Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
-                                        Spacer(Modifier.weight(1f))
-                                        if(mobileSingle)StatusPill("Mobile data only",shownMobile)
-                                        else if(wifiSingle)StatusPill("Wi-Fi only",shownWifi)
-                                        else StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
-                                    }
-                                    Text(if(mobileSingle)"Mobile data diagnostics" else if(wifiSingle)"Wi-Fi diagnostics" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";mobileSingle&&desiredEnabled->"Mobile data only • normal routing";mobileSingle->"Mobile data available";wifiSingle&&!active&&desiredEnabled->if(shownWifi)"Wi-Fi only • normal routing" else "Waiting for Wi-Fi • normal routing";wifiSingle&&!active->cellularMode.explanation;active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;desiredEnabled->resumePending.ifBlank{"Waiting to resume safely"};else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
-                                    Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
-                                    Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
-                                    Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
-                                    // Checked state is durable user intent, not a transient route/server status.
-                                    val changing=busy||status in setOf("Starting native routing","Checking Android routing","Stopping system routing","Restoring original routing")
-                                    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp),
-                                        color=MaterialTheme.colorScheme.surfaceContainerHigh){
-                                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
-                                            verticalAlignment=Alignment.CenterVertically,
-                                            horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                            Icon(Icons.Rounded.PowerSettingsNew,null,modifier=Modifier.size(24.dp))
-                                            Column(Modifier.weight(1f)){
-                                                Text("Accelerator power",style=MaterialTheme.typography.labelMedium)
-                                                Text(if(desiredEnabled)"ON" else "OFF",style=MaterialTheme.typography.titleMedium,
-                                                    fontWeight=FontWeight.Bold)
-                                            }
-                                            N2K02DashboardToggle(
-                                                checked=desiredEnabled,
-                                                onCheckedChange={enabled->if(enabled)startNative()else stop()},
-                                                enabled=!changing&&(desiredEnabled||!needsStop),
-                                                accessibilityLabel="Accelerator power",
-                                            )
+                            val changing=busy||status in setOf("Starting native routing","Checking Android routing","Stopping system routing","Restoring original routing")
+                            val headline=when {
+                                busy&&needsStop -> "Stopping…"
+                                pending&&!active -> "Restore required"
+                                !desiredEnabled -> "Accelerator off"
+                                mobileSingle -> "Mobile only · normal routing"
+                                wifiSingle -> if(shownWifi)"Wi-Fi only · normal routing" else "Waiting for Wi-Fi"
+                                active&&status=="System routing active"&&activity.bothObserved -> "Traffic on both connections"
+                                active&&status=="System routing active"&&both -> "Both connections available"
+                                needsStop -> status
+                                else -> resumePending.ifBlank{"Waiting to resume safely"}
+                            }
+                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)){
+                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                                        Icon(Icons.Rounded.PowerSettingsNew,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(28.dp))
+                                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                                            Text("Internet accelerator",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                                            Text(if(desiredEnabled)"ON" else "OFF",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
+                                        // Real Material 3 switch; checked is persistent user intent, never inferred from traffic.
+                                        Switch(checked=desiredEnabled,onCheckedChange={enabled->if(enabled)startNative()else stop()},
+                                            enabled=HomePowerPolicy.canToggle(changing,desiredEnabled,needsStop),
+                                            modifier=Modifier.semantics{contentDescription="Accelerator power"})
                                     }
-                                    // OFF remains visibly OFF when an owned failed restore needs explicit recovery.
+                                    HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+                                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        Icon(if(active)Icons.Rounded.CheckCircle else Icons.Rounded.Info,null,modifier=Modifier.size(18.dp),
+                                            tint=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(headline,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                                    }
+                                    // Setup remains visible and actionable independently of the connection mode.
+                                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        StatusPill(if(ready)"Shizuku ready" else "Shizuku setup",ready)
+                                        Spacer(Modifier.weight(1f))
+                                        if(!ready&&!single)TextButton(onClick={page="Shizuku"},enabled=!busy){Text("Set up")}
+                                    }
                                     if(!desiredEnabled&&needsStop){
                                         OutlinedButton(onClick={stop()},enabled=!changing,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){
                                             Text(if(pending&&!active)"Restore original routing" else "Retry stop and restore")
@@ -299,9 +301,20 @@ class MainActivity : ComponentActivity() {
                                             Text(if(permission?.action==SetupAction.AUTHORIZE)"Authorize Shizuku" else "Open Shizuku setup")
                                         }
                                     }
-                                    Text(if(single)"Normal Android routing • no VPN" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    Text("System routing · No VPN",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
+                            HomeHeading("Live traffic")
+                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
+                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)){
+                                        HomeTrafficMetric("Download",Icons.Rounded.ArrowDownward,rates?.first,Modifier.weight(1f))
+                                        HomeTrafficMetric("Upload",Icons.Rounded.ArrowUpward,rates?.second,Modifier.weight(1f))
+                                    }
+                                    Text("Observed device traffic · not a bandwidth test",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            HomeHeading("Connections")
                             if(mobileSingle){
                                 LinkTile("Mobile data (4G/5G)",Icons.Rounded.SignalCellularAlt,shownMobile,0.0,0,Modifier.fillMaxWidth(),shownMt,true)
                             }else if(wifiSingle){
@@ -315,22 +328,38 @@ class MainActivity : ComponentActivity() {
                                     LinkTile("Mobile data",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.weight(1f),mt,true)
                                 }
                             }
-                            if(active)SettingsGroup{
-                                StatusTile("Internet",health,health.contains("reachable",true))
-                                StatusTile("Traffic",activity.label,activity.bothObserved)
-                                StatusTile("Allocation",allocation,permission?.usageGranted==true)
-                                if(permission?.usageGranted==false)TextButton(onClick={page="Shizuku"}){Text("Enable adaptive allocation") }
-                                when(audit){
-                                    RoutingAuditResult.CELLULAR->StatusTile("Routing","Android cellular preference verified",true)
-                                    RoutingAuditResult.FALLBACK->StatusTile("Routing","Android reports a fallback route",false)
-                                    RoutingAuditResult.UNAVAILABLE->StatusTile("Routing","Android route verification unavailable",false)
-                                    else->{}
+                            HomeHeading("Features")
+                            SettingsGroup{
+                                SettingsTile(Icons.Rounded.Apps,"App connections","Manage which apps use supported routing",{page="App connections"})
+                                N2K02SettingsDivider()
+                                SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Link tests and routing evidence",{page="Network diagnostics"})
+                            }
+                            if(active){
+                                Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerLow){
+                                    Column{
+                                        TextButton(onClick={detailsExpanded=!detailsExpanded},modifier=Modifier.fillMaxWidth()){
+                                            Text("Routing details",Modifier.weight(1f))
+                                            Icon(if(detailsExpanded)Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,null)
+                                        }
+                                        if(detailsExpanded){
+                                            StatusTile("Internet",health,health.contains("reachable",true))
+                                            StatusTile("Traffic",activity.label,activity.bothObserved)
+                                            StatusTile("Allocation",allocation,permission?.usageGranted==true)
+                                            if(permission?.usageGranted==false)TextButton(onClick={page="Shizuku"}){Text("Enable adaptive allocation")}
+                                            when(audit){
+                                                RoutingAuditResult.CELLULAR->StatusTile("Routing","Android cellular preference verified",true)
+                                                RoutingAuditResult.FALLBACK->StatusTile("Routing","Android reports a fallback route",false)
+                                                RoutingAuditResult.UNAVAILABLE->StatusTile("Routing","Android route verification unavailable",false)
+                                                else->{}
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Text(if(mobileSingle)"No Wi-Fi connection is requested. Mobile-only diagnostics observe normal traffic. Explicit parallel tests use mobile data and cannot create extra bandwidth."
-                                else if(wifiSingle)"No cellular connection is requested. Wi-Fi-only diagnostics observe normal traffic; they do not create extra bandwidth. Updates may offer supported Wi-Fi parallel downloads."
-                                else cellularMode.explanation+" • Automatically distributes supported apps between available links. Mobile data charges may apply.",
-                                Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if(mobileSingle)"Mobile data only: normal Android routing. Parallel tests may use mobile data."
+                                else if(wifiSingle)"Wi-Fi only: normal Android routing. Parallel downloads depend on server support."
+                                else cellularMode.explanation+" · Supported apps can be distributed between links; mobile charges may apply.",
+                                Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
