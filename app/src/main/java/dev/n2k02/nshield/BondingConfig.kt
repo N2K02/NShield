@@ -8,6 +8,11 @@ internal data class BondingConfig(val host:String,val alias:String){
     companion object {
         fun normalizeHost(host:String):String?{
             val name=host.trim().lowercase(java.util.Locale.ROOT)
+            if(name.matches(Regex("[0-9]+(?:\\.[0-9]+){3}"))){
+                val parts=name.split('.')
+                if(parts.any{!it.matches(Regex("0|[1-9][0-9]{0,2}"))||(it.toIntOrNull()?:256)>255})return null
+                return if(usableAddress(java.net.InetAddress.getByAddress(parts.map{it.toInt().toByte()}.toByteArray())))name else null
+            }
             val labels=name.split('.')
             if(name.length !in 1..253||labels.size<2||labels.any{!it.matches(Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"))}||labels.last().all{it.isDigit()})return null
             return name

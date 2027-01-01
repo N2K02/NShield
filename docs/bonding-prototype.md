@@ -171,3 +171,5 @@ and https://www.stunnel.org/auth.html.
 The Android lab displays each TLS lane's successful plaintext stream bytes in both directions, including frame headers. Counters reset per session and are not unique application goodput, physical interface counters or proof of aggregate speed. No packet content or relay hostname is logged.
 
 Automatic setup does not discover or trust an arbitrary relay. Home Start remains the normal system accelerator; the configured private-route lab is explicitly started separately until internet-wide forwarding is validated. Retry is for initial lane setup, not in-session path reattachment.
+
+**Superseding setup:** the new first-party Rust self-hosted relay and one-file Android pairing are documented in [Self-hosted relay](self-hosted-relay.md). The earlier external certificate/terminator procedure is historical, not required by the current Android pairing screen.

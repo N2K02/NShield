@@ -40,3 +40,6 @@ Native policy writes are journaled before mutation and verified after writing. S
 Native core uses Rust, shared N2K02 NetworkCore passive arithmetic and JNI bindings. Android lifecycle/UI and platform network APIs use minimal Kotlin integration; existing shared theme/updater are retained. No new Cargo dependencies. CI runs Rust tests, Android unit tests, lint, APK verification across four ABIs and signed release checks. Existing experimental PR is used; do not release stable until device validation. See [GitHub Actions](../../actions).
 
 The bonding lab stores the trusted hostname and Android client certificate alias once. Per-network DNS resolution, default ports 8443/8444, link weights and bounded initial connection retries are automatic. No relay is selected without the user's setup.
+
+### Free self-hosted relay pairing
+The optional lab now accepts a single pairing file from our own [Rust relay](docs/self-hosted-relay.md). The relay creates its private CA and both credentials automatically. No purchased domain or certificate, external TLS terminator, or manual port settings are required. A reachable Linux host is still required. The Home accelerator remains relay-free.

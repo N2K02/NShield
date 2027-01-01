@@ -42,6 +42,8 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal
           rustup target add --toolchain 1.91.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
           bash scripts/build-native.sh
+          cargo +1.91.1 test --manifest-path relay/Cargo.toml
+          cargo +1.91.1 build --manifest-path relay/Cargo.toml --release
       - name: Compile and test without release signing or publishing
         env:
           N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}

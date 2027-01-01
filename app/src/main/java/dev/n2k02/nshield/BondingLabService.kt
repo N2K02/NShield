@@ -4,7 +4,6 @@ import android.app.*
 import android.content.Intent
 import android.net.*
 import android.os.*
-import android.security.KeyChain
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.*
@@ -48,7 +47,7 @@ class BondingLabService:VpnService(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action=="stop"){closeResources();job?.cancel();stopSelf();return START_NOT_STICKY}
         if(job!=null)return START_NOT_STICKY
-        val config=BondingConfig.parse(intent?.getStringExtra("host").orEmpty(),intent?.getStringExtra("alias").orEmpty())
+        val config=BondingPreferences.load(this)?.takeIf{it.host==intent?.getStringExtra("host")&&it.alias==intent?.getStringExtra("alias")}
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("bonding_lab","Bonding lab",NotificationManager.IMPORTANCE_LOW))
         val stop=PendingIntent.getService(this,19,Intent(this,BondingLabService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -97,9 +96,8 @@ class BondingLabService:VpnService(){
             }
             @Suppress("UNREACHABLE_CODE") error("links")
         }
-        val key=KeyChain.getPrivateKey(this,config.alias)?:error("client certificate key unavailable")
-        val chain=KeyChain.getCertificateChain(this,config.alias)?.takeIf{it.isNotEmpty()}?:error("client certificate unavailable")
-        val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),null,null)}
+        val (key,chain,trust)=BondingPreferences.identity(this,config)
+        val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),trust,null)}
         val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls)
         val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls)
         bridge(wifi,0).use{a->bridge(mobile,1).use{b->
