@@ -134,6 +134,7 @@ fn accept_one(listener:&TcpListener,cfg:&Arc<rustls::ServerConfig>,client:&[u8],
     Ok(Some(StreamOwned::new(conn,sock)))
 }
 fn session(w:StreamOwned<ServerConnection,TcpStream>,m:StreamOwned<ServerConnection,TcpStream>,c:Arc<Control>)->io::Result<()>{
+    let relay_ip=w.sock.local_addr().ok().and_then(|a|match a.ip(){std::net::IpAddr::V4(ip)=>Some(ip.octets()),_=>None});
     let internet=w.conn.alpn_protocol()==Some(internet_egress::ALPN)&&m.conn.alpn_protocol()==Some(internet_egress::ALPN);
     let(a,aa)=UnixStream::pair()?;let(b,bb)=UnixStream::pair()?;
     let (packet,echo)=UnixDatagram::pair()?;packet.set_nonblocking(true)?;echo.set_nonblocking(true)?;
@@ -142,7 +143,7 @@ fn session(w:StreamOwned<ServerConnection,TcpStream>,m:StreamOwned<ServerConnect
     let wc=c.clone();let we=ended.clone();let w=thread::spawn(move||lane_bridge(w,aa,wc,we));
     let mc=c.clone();let me=ended.clone();let m=thread::spawn(move||lane_bridge(m,bb,mc,me));
     let mut buf=[0u8;1500];
-    let mut egress=internet.then(internet_egress::Egress::new);
+    let mut egress=internet.then(||internet_egress::Egress::new(relay_ip));
     while !stopped(&c)&&!worker.is_finished(){
         for _ in 0..32{
             match echo.recv(&mut buf){

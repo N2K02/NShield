@@ -188,7 +188,7 @@ class BondingLabService:VpnService(){
             }
         }
     }
-    private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext):SecureLane{
+    private fun connect(network:Network,address:InetAddress,host:String,port:Int,context:SSLContext,internet:Boolean):SecureLane{
         val raw=own(Socket())
         var secure:SecureLane?=null
         try{

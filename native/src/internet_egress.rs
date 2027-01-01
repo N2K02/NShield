@@ -102,6 +102,9 @@ struct TcpFlow{
 impl TcpFlow{
     fn new(f:Flow,now:Instant,t:SmolInstant)->io::Result<Self>{
         let (up,connected)=nonblocking_tcp(f.addr())?;
+        Self::with_upstream(f,now,t,up,connected)
+    }
+    fn with_upstream(f:Flow,now:Instant,t:SmolInstant,up:TcpStream,connected:bool)->io::Result<Self>{
         let mut dev=Dev::default();
         let mut config=Config::new(HardwareAddress::Ip);
         config.random_seed=std::collections::hash_map::RandomState::new().build_hasher().finish();
@@ -142,7 +145,7 @@ impl TcpFlow{
                     if failed{s.abort()}
                     if n>0{self.last=now}
                 }
-                if !s.may_recv()&&s.is_active()&&!self.write_closed{
+                if !s.may_recv()&&matches!(s.state(),tcp::State::CloseWait|tcp::State::Closing|tcp::State::LastAck|tcp::State::TimeWait)&&!self.write_closed{
                     let _=self.up.shutdown(Shutdown::Write);self.write_closed=true;
                 }
                 if s.can_send(){
@@ -173,12 +176,13 @@ impl TcpFlow{
     }
 }
 struct UdpFlow{socket:UdpSocket,last:Instant}
-pub(crate) struct Egress{tcp:HashMap<Flow,TcpFlow>,udp:HashMap<Flow,UdpFlow>,started:Instant}
+pub(crate) struct Egress{tcp:HashMap<Flow,TcpFlow>,udp:HashMap<Flow,UdpFlow>,started:Instant,relay_ip:Option<[u8;4]>}
 impl Egress{
-    pub(crate) fn new()->Self{Self{tcp:HashMap::new(),udp:HashMap::new(),started:Instant::now()}}
+    pub(crate) fn new(relay_ip:Option<[u8;4]>)->Self{Self{tcp:HashMap::new(),udp:HashMap::new(),started:Instant::now(),relay_ip}}
     fn timestamp(&self,now:Instant)->SmolInstant{SmolInstant::from_millis(now.saturating_duration_since(self.started).as_millis().min(i64::MAX as u128)as i64)}
     pub(crate) fn ingest(&mut self,p:&[u8],now:Instant){
         let Some((proto,f))=parse(p)else{return};
+        if self.relay_ip==Some(f.dst){return}
         let t=self.timestamp(now);
         if proto==6{
             if !self.tcp.contains_key(&f){
@@ -235,4 +239,44 @@ mod tests{
         p[26..28].fill(0);p[10..12].fill(0);let c=checksum(&p[..20]);p[10..12].copy_from_slice(&c.to_be_bytes());
         assert!(parse(&p).is_some());p[6]=0x20;assert!(parse(&p).is_none());
     }
+    #[test]fn tcp_split_transfers_bytes_in_both_directions(){
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let host=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut origin,_)=listener.accept().unwrap();
+        origin.set_nonblocking(true).unwrap();host.set_nonblocking(true).unwrap();
+        let f=Flow{dst:[1,1,1,1],source:43210,port:443};
+        let now=Instant::now();let t=SmolInstant::from_millis(0);
+        let mut flow=TcpFlow::with_upstream(f,now,t,host,true).unwrap();
+        let (send,recv)=UnixDatagram::pair().unwrap();
+        send.set_nonblocking(true).unwrap();recv.set_nonblocking(true).unwrap();
+        let mut client_dev=Dev::default();
+        let mut client_iface=Interface::new(Config::new(HardwareAddress::Ip),&mut client_dev,t);
+        let source=IpAddress::v4(10,77,0,2);
+        client_iface.update_ip_addrs(|a|{let _=a.push(IpCidr::new(source,0));});
+        let client_socket=tcp::Socket::new(tcp::SocketBuffer::new(vec![0;4096]),tcp::SocketBuffer::new(vec![0;4096]));
+        let mut client_set=SocketSet::new(vec![]);let h=client_set.add(client_socket);
+        client_set.get_mut::<tcp::Socket>(h).connect(client_iface.context(),(IpAddress::v4(1,1,1,1),443),43210).unwrap();
+        let mut written=false;let mut got=Vec::new();let mut upstream=Vec::new();let mut returned=0;
+        let mut buf=[0;2048];
+        for tick in 0..1000i64{
+            let t=SmolInstant::from_millis(tick*5);
+            let real=now+Duration::from_millis((tick*5)as u64);
+            client_iface.poll(t,&mut client_dev,&mut client_set);
+            while let Some(p)=client_dev.tx.pop_front(){flow.dev.rx.push_back(p)}
+            assert!(flow.tick(real,t,&send));
+            while let Ok(n)=recv.recv(&mut buf){client_dev.rx.push_back(buf[..n].to_vec());}
+            let c=client_set.get_mut::<tcp::Socket>(h);
+            if c.can_send()&&!written{assert_eq!(c.send_slice(b"request").unwrap(),7);written=true;}
+            if c.can_recv(){let n=c.recv_slice(&mut buf).unwrap();got.extend_from_slice(&buf[..n]);}
+            if let Ok(n)=origin.read(&mut buf){upstream.extend_from_slice(&buf[..n]);}
+            if upstream==b"request"&&returned<8{
+                if let Ok(n)=origin.write(&b"response"[returned..]){returned+=n}
+            }
+            if got==b"response"{break}
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(upstream,b"request");assert_eq!(got,b"response");
+    }
+
 }
