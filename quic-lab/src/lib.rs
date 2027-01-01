@@ -13,6 +13,8 @@ pub fn transport()->Arc<TransportConfig>{
         .default_path_max_idle_timeout(Some(Duration::from_secs(15)))
         .max_concurrent_bidi_streams(64u32.into())
         .max_concurrent_uni_streams(0u32.into())
+        .datagram_receive_buffer_size(Some(256*1024))
+        .datagram_send_buffer_size(256*1024)
         .stream_receive_window((256*1024u32).into())
         .receive_window((8*1024*1024u32).into())
         .send_window(8*1024*1024);

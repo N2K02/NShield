@@ -6,10 +6,10 @@ use std::{fs::File,io::{self,Read,Write},net::{Ipv4Addr,SocketAddr,UdpSocket},os
     sync::{Arc,Mutex,atomic::{AtomicBool,AtomicI32,AtomicI64,Ordering}},thread,time::{Duration,Instant}};
 use tokio::{sync::mpsc,time::{sleep,timeout},io::AsyncReadExt};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
-pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/2";
+pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/3";
 pub const PORT:u16=8443;
 const HELLO:&[u8;4]=b"NQP1";
-const READY:&[u8;4]=b"NQA2";
+const READY:&[u8;4]=b"NQA3";
 const TCP_HELLO:&[u8;4]=b"NQT1";
 const TCP_READY:&[u8;4]=b"NTA1";
 const MTU:usize=1280;
@@ -20,9 +20,31 @@ fn valid_packet(p:&[u8])->bool{
 }
 fn would_block(e:&io::Error)->bool{matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)}
 async fn cancelled(stop:&AtomicBool){while !stop.load(Ordering::Acquire){sleep(Duration::from_millis(100)).await}}
-async fn send_frames(mut stream:SendStream,mut rx:mpsc::Receiver<Vec<u8>>)->Result<()>{
+async fn send_frames(mut stream:SendStream,mut rx:mpsc::Receiver<Vec<u8>>,conn:Connection)->Result<()>{
+    let mut fec=crate::udp_fec::Encoder::default();
+    let mut protected=false;
+    let mut sample=conn.stats();
+    let mut sample_at=Instant::now();
     while let Some(p)=rx.recv().await{
         if !valid_packet(&p){continue}
+        if sample_at.elapsed()>=Duration::from_secs(2){
+            let now=conn.stats();
+            protected=crate::udp_fec::protection(protected,now.sent_packets.saturating_sub(sample.sent_packets),now.lost_packets.saturating_sub(sample.lost_packets));
+            sample=now;sample_at=Instant::now();
+        }
+        if let Some(max)=conn.max_datagram_size(){
+            if crate::udp_fec::Encoder::fits(&p,max){
+                let (data,parity)=fec.push(p,protected,max);
+                // Do not congest the connection with extra queued parity.
+                // UDP loss is permitted; never duplicate it via stream fallback.
+                if conn.datagram_send_buffer_space()>=data.len(){let _=conn.send_datagram(data.into());}
+                if let Some(parity)=parity{
+                    if conn.datagram_send_buffer_space()>=parity.len(){let _=conn.send_datagram(parity.into());}
+                }
+                continue
+            }
+        }
+        // Oversize packets and ICMP retain the reliable packet framing.
         stream.write_all(&(p.len() as u16).to_be_bytes()).await?;
         stream.write_all(&p).await?;
     }
@@ -36,6 +58,13 @@ async fn recv_frames(mut stream:RecvStream,tx:mpsc::Sender<Vec<u8>>)->Result<()>
         let mut p=vec![0;len];stream.read_exact(&mut p).await?;
         if !valid_packet(&p){return Err(invalid("packet framing").into())}
         tx.send(p).await.map_err(|_|io::Error::other("packet consumer stopped"))?;
+    }
+}
+async fn recv_datagrams(conn:Connection,tx:mpsc::Sender<Vec<u8>>)->Result<()>{
+    let mut fec=crate::udp_fec::Decoder::default();
+    loop{
+        let frame=conn.read_datagram().await?;
+        for p in fec.ingest(&frame){let _=tx.try_send(p);}
     }
 }
 async fn relay_packets(mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>,relay_ip:Ipv4Addr)->Result<()>{
@@ -136,8 +165,9 @@ async fn server_session(conn:Connection,cert:&[u8],relay_ip:Ipv4Addr,stop:&Atomi
     let (input_tx,input_rx)=mpsc::channel(QUEUE);
     let (output_tx,output_rx)=mpsc::channel(QUEUE);
     let result=tokio::select!{
-        r=recv_frames(recv,input_tx)=>r,
-        r=send_frames(send,output_rx)=>r,
+        r=recv_frames(recv,input_tx.clone())=>r,
+        r=recv_datagrams(conn.clone(),input_tx)=>r,
+        r=send_frames(send,output_rx,conn.clone())=>r,
         r=relay_packets(input_rx,output_tx,relay_ip)=>r,
         r=accept_tcp(conn.clone(),relay_ip)=>r,
         _=cancelled(stop)=>Ok(()),
@@ -309,8 +339,9 @@ pub fn run_client(id:i64,sockets:[UdpSocket;2],remote:SocketAddr,host:String,tls
                 let (input_tx,input_rx)=mpsc::channel(QUEUE);
                 let (output_tx,output_rx)=mpsc::channel(QUEUE);
                 let r=tokio::select!{
-                    r=recv_frames(recv,input_tx)=>r,
-                    r=send_frames(send,output_rx)=>r,
+                    r=recv_frames(recv,input_tx.clone())=>r,
+        r=recv_datagrams(conn.clone(),input_tx)=>r,
+                    r=send_frames(send,output_rx,conn.clone())=>r,
                     r=client_packets(tun,input_rx,output_tx,conn.clone())=>r,
                     r=monitor_paths(conn.clone(),remote,ips,first,second,c.clone())=>r,
                     _=conn.closed()=>Err(io::Error::other("QUIC tunnel ended").into()),

@@ -264,3 +264,6 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_quicTraffic(env:JNIEnv,
     if env.set_long_array_region(&array,0,&values).is_err(){return std::ptr::null_mut()}
     array.into_raw()
 }
+
+#[cfg(any(target_os="android",target_os="linux"))]
+mod udp_fec;
