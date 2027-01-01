@@ -218,4 +218,69 @@ mod tests{
         assert_eq!(status(id),0);stop(id);assert!(stopped(&get(id).unwrap()));
         release(id);assert_eq!(status(id),-1);
     }
+    #[test]
+    fn authenticated_dual_lane_echo_and_stop(){
+        use base64::{Engine as _,engine::general_purpose::STANDARD};
+        use rustls::{ClientConfig,ClientConnection,RootCertStore,pki_types::{CertificateDer,PrivateKeyDer,PrivatePkcs8KeyDer,ServerName}};
+        let _=rustls::crypto::ring::default_provider().install_default();
+        let dir=std::env::temp_dir().join(format!("nshield-embedded-test-{}-{:?}",std::process::id(),thread::current().id()));
+        relay_identity::initialize(&dir,"192.0.2.1").unwrap();
+        let (cfg,client)=relay_identity::configuration(&dir).unwrap();
+        let profile:serde_json::Value=serde_json::from_slice(&fs::read(dir.join("android.nshield-pairing.json")).unwrap()).unwrap();
+        let ca=CertificateDer::from(STANDARD.decode(profile["ca"].as_str().unwrap()).unwrap());
+        let cert=CertificateDer::from(STANDARD.decode(profile["client_cert"].as_str().unwrap()).unwrap());
+        let key=PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(STANDARD.decode(profile["client_key"].as_str().unwrap()).unwrap()));
+        let mut roots=RootCertStore::empty();roots.add(ca.clone()).unwrap();
+        let cc=Arc::new(ClientConfig::builder().with_root_certificates(roots).with_client_auth_cert(vec![cert,ca],key).unwrap());
+        let control=Arc::new(Control{stop:AtomicBool::new(false),status:AtomicI32::new(0)});
+        let a=TcpListener::bind("127.0.0.1:0").unwrap();let b=TcpListener::bind("127.0.0.1:0").unwrap();
+        let (aa,bb)=(a.local_addr().unwrap(),b.local_addr().unwrap());
+        a.set_nonblocking(true).unwrap();b.set_nonblocking(true).unwrap();
+        let c=control.clone();
+        let server=thread::spawn(move||{
+            let deadline=Instant::now()+Duration::from_secs(10);
+            let mut accept=|listener:&TcpListener|loop{
+                if stopped(&c)||Instant::now()>=deadline{return None}
+                if let Some(lane)=accept_one(listener,&cfg,&client,&c).unwrap(){return Some(lane)}
+                thread::sleep(Duration::from_millis(10));
+            };
+            let w=accept(&a).expect("first TLS lane");let m=accept(&b).expect("second TLS lane");
+            session(w,m,c).unwrap();
+        });
+        fn connect(addr:std::net::SocketAddr,config:Arc<ClientConfig>)->StreamOwned<ClientConnection,TcpStream>{
+            let mut socket=TcpStream::connect_timeout(&addr,Duration::from_secs(3)).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut conn=ClientConnection::new(config,ServerName::try_from("192.0.2.1").unwrap()).unwrap();
+            while conn.is_handshaking(){conn.complete_io(&mut socket).unwrap();}
+            StreamOwned::new(conn,socket)
+        }
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let mut w=connect(aa,cc.clone());let mut m=connect(bb,cc);
+            fn send(t:&mut impl Write,seq:u64,p:&[u8]){
+                t.write_all(b"NSB1").unwrap();t.write_all(&seq.to_be_bytes()).unwrap();
+                t.write_all(&(p.len()as u16).to_be_bytes()).unwrap();t.write_all(p).unwrap();t.flush().unwrap();
+            }
+            fn recv(t:&mut impl Read)->(u64,Vec<u8>){
+                let mut h=[0u8;14];t.read_exact(&mut h).unwrap();assert_eq!(&h[..4],b"NSB1");
+                let mut p=vec![0;usize::from(u16::from_be_bytes([h[12],h[13]]))];t.read_exact(&mut p).unwrap();
+                (u64::from_be_bytes(h[4..12].try_into().unwrap()),p)
+            }
+            let p=packet(17,&[0x12,0x34,0x1b,0x5f,0,11,0,0,1,2,3]);
+            let q=packet(17,&[0x12,0x35,0x1b,0x5f,0,11,0,0,4,5,6]);
+            send(&mut w,0,&p);send(&mut m,1,&q);
+            let first=recv(&mut w);let second=recv(&mut m);
+            assert_eq!(first,(0,reply(&p).unwrap()));assert_eq!(second,(1,reply(&q).unwrap()));
+            // Drop one lane, allow the server to notice, then verify the other
+            // lane still carries data without opening a fresh session.
+            w.sock.shutdown(Shutdown::Both).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            send(&mut m,2,&p);assert_eq!(recv(&mut m),(2,reply(&p).unwrap()));
+        }));
+        control.stop.store(true,Ordering::Release);
+        server.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        result.unwrap();
+    }
+
 }
