@@ -1,6 +1,5 @@
-//! Host-only, authenticated Multipath QUIC transport and TCP byte-stream bridge.
-//! This is deliberately not wired to the Android VPN until platform socket
-//! binding and AndroidKeyStore-backed signing have their own device tests.
+//! Shared authenticated Multipath QUIC transport and TCP byte-stream bridge.
+pub mod dual_socket;
 use noq::{ClientConfig,ServerConfig,TransportConfig,Connection,FourTuple,Path,PathStatus,SendStream,RecvStream};
 use std::{io,net::{IpAddr,SocketAddr},sync::Arc,time::Duration};
 use tokio::{io::AsyncWriteExt,net::TcpStream,time::timeout};
@@ -97,7 +96,7 @@ mod tests{
             let (_dir,client_config,server_config,expected)=credentials();
             let server=Endpoint::server(server_config,"127.0.0.1:0".parse().unwrap()).unwrap();
             let remote=server.local_addr().unwrap();
-            let client=Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+            let client=dual_socket::endpoint([std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),std::net::UdpSocket::bind("127.0.0.2:0").unwrap()]).unwrap();
             client.set_default_client_config(client_config);
             let origin=TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin_addr=origin.local_addr().unwrap();
