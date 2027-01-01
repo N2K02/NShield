@@ -99,6 +99,43 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertIn('"Network diagnostics"->NetworkDiagnosticsPage(permission,busy)', navigation)
         self.assertIn('if(page=="Settings")"Home" else "Settings"', navigation)
 
+    def test_bonding_is_opt_in_and_isolated(self):
+        src = ROOT / 'app/src'
+        self.assertNotIn('BIND_VPN_SERVICE', (src / 'main/AndroidManifest.xml').read_text())
+        self.assertIn('BIND_VPN_SERVICE', (src / 'bonding/AndroidManifest.xml').read_text())
+        self.assertRegex((ROOT / 'mqvpn.rev').read_text().strip(), r'^[0-9a-f]{40}
+        build = (ROOT / '.github/workflows/build.yml').read_text()
+        self.assertIn('cancel-in-progress: false', build)
+        self.assertIn('testDebugUnitTest lintDebug', build)
+        self.assertIn('verify-apk.py --published', build)
+        self.assertIn('Check signed APK contents and metadata', build)
+
+    def test_both_channels_keep_real_version_metadata(self):
+        workflows = [p.read_text() for p in (ROOT / '.github/workflows').glob('*.yml')]
+        publishers = [t for t in workflows if '--notes-file release-notes.md' in t or 'body_path: release-notes.md' in t]
+        self.assertTrue(publishers)
+        for t in publishers:
+            self.assertIn('Version code:', t)
+            self.assertIn('--prerelease', t)
+            self.assertIn('--latest=false', t)
+            self.assertRegex(t, r'(make_latest: true|--latest[)\s])')
+
+if __name__ == '__main__':
+    unittest.main()
+)
+        self.assertIn('nshieldBonding', (ROOT / 'app/build.gradle.kts').read_text())
+        self.assertNotIn('nshieldBonding=true', (ROOT / '.github/workflows/build.yml').read_text())
+        lab = src / 'bonding/java/dev/n2k02/nshield'
+        feature = (lab / 'BondingFeature.kt').read_text()
+        service = (lab / 'BondingVpnService.kt').read_text()
+        self.assertIn('insecure=false', feature)
+        self.assertIn('hybridTcpMode=MqvpnConfig.HybridTcpMode.STREAM', feature)
+        self.assertIn('builder.addAllowedApplication(pkg)', service)
+        self.assertIn('VpnService.prepare', feature)
+        self.assertIn('START_NOT_STICKY', service)
+        self.assertNotIn('resolveConfig(intent)', service)
+        self.assertNotIn('putExtra(', feature)
+
     def test_signed_release_completes_and_verifies_asset(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('cancel-in-progress: false', build)

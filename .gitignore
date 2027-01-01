@@ -8,3 +8,5 @@ networkcore/
 *.p12
 *.pass
 app/src/main/jniLibs/
+
+third_party/mqvpn/

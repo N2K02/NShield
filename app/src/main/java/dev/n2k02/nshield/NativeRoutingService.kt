@@ -39,7 +39,7 @@ class NativeRoutingService:Service(){
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
                 .setOnlyAlertOnce(true).setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
-            check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
+            check(!BondingFeature.running.value&&Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
             check(ShieldState.status.value=="Starting native routing")
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false

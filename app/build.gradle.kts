@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val bonding = providers.gradleProperty("nshieldBonding").orNull == "true"
 val appVersion = (findProperty("appVersion") as String?) ?: "1.0"
 require(Regex("""\d+\.\d""").matches(appVersion))
 android {
@@ -11,8 +12,16 @@ android {
         applicationId = "dev.n2k02.nshield"
         minSdk = 26
         targetSdk = 37
+        if (bonding) ndk { abiFilters += "arm64-v8a" }
         versionName = appVersion + ((findProperty("appVersionSuffix") as String?) ?: "")
         versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10
+    }
+    sourceSets.getByName("main").java.srcDir(if (bonding) "src/bonding/java" else "src/nativeOnly/java")
+    if (bonding) {
+        sourceSets.getByName("main").assets.srcDir("src/bonding/assets")
+        sourceSets.getByName("debug").manifest.srcFile("src/bonding/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/bonding/AndroidManifest.xml")
+        ndkVersion = "30.0.16248370"
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
@@ -25,6 +34,7 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 dependencies {
+    if (bonding) implementation("com.mqvpn:sdk-core:0.25.0")
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3:1.6.0-alpha03")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")

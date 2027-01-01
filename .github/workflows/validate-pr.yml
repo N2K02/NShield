@@ -51,3 +51,59 @@ jobs:
           set -euo pipefail
           gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
           test -s app/build/outputs/apk/debug/app-debug.apk
+
+  bonding-lab:
+    # Separate unsigned validation; never send signing secrets to external builds.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.9.4'
+          cache-read-only: true
+      - name: Read pinned NetworkCore commit
+        id: core
+        run: echo "rev=$(cat networkcore.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: N2K02/n2k02NetworkCore
+          ref: ${{ steps.core.outputs.rev }}
+          path: networkcore
+          token: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Install standard Android toolchain
+        run: bash scripts/install-android-sdk.sh
+      - name: Build pinned multipath SDK
+        run: bash scripts/prepare-bonding-sdk.sh
+      - name: Build NShield native engine
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup target add --toolchain 1.91.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          bash scripts/build-native.sh
+      - name: Validate optional bonding APK
+        env:
+          N2K02_PACKAGES_TOKEN: ${{ github.token }}
+          N2K02_PACKAGES_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -PnshieldBonding=true -PmqvpnAbiFilters=arm64-v8a testDebugUnitTest lintDebug assembleDebug
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk") as z:
+              assert z.testzip() is None
+              for lib in ("libnshield.so", "libmqvpn_jni.so"):
+                  assert z.getinfo("lib/arm64-v8a/" + lib).file_size > 0
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nshield-bonding-lab-unsigned-validation
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
