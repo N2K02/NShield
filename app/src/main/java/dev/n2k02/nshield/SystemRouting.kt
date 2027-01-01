@@ -141,17 +141,19 @@ class SystemRouting(private val context:Context) {
                 ?:AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
             ShieldState.log("Capacity source: "+if(calibrated!=null)"recent parallel transfer calibration" else "Android link estimates")
             ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
-            val wifiWeight=estimate.wifi
-            ShieldState.log("Adaptive policy: capacity weights="+wifiWeight+"/"+estimate.mobile+"; history="+(demand!=null))
+            val baseWeights=intArrayOf(estimate.wifi,active.linkUpstreamBandwidthKbps.coerceAtLeast(0),estimate.mobile,cellCaps.linkUpstreamBandwidthKbps.coerceAtLeast(0))
+            val weights=NativeCore.localWeights(defaultBefore?.networkHandle?:0L,mobileNetwork?.networkHandle?:0L,
+                android.os.SystemClock.elapsedRealtime(),baseWeights[0],baseWeights[1],baseWeights[2],baseWeights[3])
+                ?.takeIf{it.size==4&&it[0]>0&&it[2]>0&&it.all{v->v>=0}}?:baseWeights
+            val wifiWeight=weights[0];val wifiUp=weights[1];val mobileWeight=weights[2];val mobileUp=weights[3]
+            ShieldState.log("Rust local policy: down="+wifiWeight+"/"+mobileWeight+" up="+wifiUp+"/"+mobileUp+" learned="+(!weights.contentEquals(baseWeights))+" history="+(demand!=null))
             val uidList=byUid.keys.toIntArray()
-            val wifiUp=active.linkUpstreamBandwidthKbps
-            val mobileUp=cellCaps.linkUpstreamBandwidthKbps
             val directional=directions!=null&&wifiUp>0&&mobileUp>0
             val resultIds=when{
                 directional->NativeCore.distributeDirectional(uidList,uidList.map{directions!!.download[it]?:0L}.toLongArray(),
-                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,wifiUp,estimate.mobile,mobileUp)
-                demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,estimate.mobile)
-                else->NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,estimate.mobile)
+                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,wifiUp,mobileWeight,mobileUp)
+                demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),fixed.toIntArray(),wifiWeight,mobileWeight)
+                else->NativeCore.distribute(uidList,fixed.toIntArray(),wifiWeight,mobileWeight)
             }
             ShieldState.log("Allocation model: "+(if(directional)"directional" else "aggregate")+" upload estimates="+wifiUp+"/"+mobileUp)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."

@@ -39,8 +39,10 @@ class NativeRoutingService:Service(){
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
                 .setOnlyAlertOnce(true).setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
-            check(!BondingFeature.running.value&&Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
+            check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
             check(ShieldState.status.value=="Starting native routing")
+            check(NativeCore.available&&NativeCore.startLocalServer()){ "Rust local planning server unavailable" }
+            ShieldState.log("Rust local planning server started")
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
@@ -213,7 +215,14 @@ class NativeRoutingService:Service(){
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
                 val paired=evidence.sample(if(both)samples.first else null,if(both)samples.second else null)
-                if(paired!=null){observedIntervals++;if(paired.bothObserved)pairedIntervals++;trafficWindow.record(paired)}
+                if(paired!=null){
+                    observedIntervals++;if(paired.bothObserved)pairedIntervals++;trafficWindow.record(paired)
+                    if(both&&w!=null&&m!=null&&audit.result==RoutingAuditResult.CELLULAR&&failedChecks==0&&
+                        ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true){
+                        NativeCore.observeLocalServer(w.network.networkHandle,m.network.networkHandle,SystemClock.elapsedRealtime(),
+                            paired.elapsedMs,paired.wifi.rx,paired.wifi.tx,paired.mobile.rx,paired.mobile.tx)
+                    }
+                }
                 ShieldState.nativeWifi.value=wt;ShieldState.nativeMobile.value=mt
                 val previous=ShieldState.linkActivity.value
                 val current=activity.sample(if(both)wt?.totalBytes else null,if(both)mt?.totalBytes else null,SystemClock.elapsedRealtime())
@@ -254,6 +263,7 @@ class NativeRoutingService:Service(){
     }
     private fun cleanup(){
         alive=false
+        if(NativeCore.available)NativeCore.stopLocalServer()
         runCatching{Shizuku.removeBinderDeadListener(death)}
         leases.forEach{runCatching{cm.unregisterNetworkCallback(it)}};leases.clear()
         wifi=null;mobile=null

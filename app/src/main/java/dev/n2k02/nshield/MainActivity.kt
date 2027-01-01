@@ -62,7 +62,6 @@ class MainActivity : ComponentActivity() {
         return complete
     }
     private fun startNative(){
-        if(BondingFeature.running.value){ShieldState.notice.value="Disconnect the bonded relay first.";return}
         if(ShieldState.status.value!="Stopped"||SystemRouting(this).pending)return
         if(!SystemRouting(this).permitted||!PrivilegeAudit.authorized()){
             ShieldState.notice.value=PrivilegeAudit.snapshot(this).detail;return
@@ -90,7 +89,6 @@ class MainActivity : ComponentActivity() {
         var pending by remember{mutableStateOf(routing.pending)}
         val scope=rememberCoroutineScope()
         val status by ShieldState.status.collectAsState()
-        val bondingRunning by BondingFeature.running.collectAsState()
         val active by ShieldState.nativeActive.collectAsState()
         val wifi by ShieldState.wifiReady.collectAsState()
         val mobile by ShieldState.mobileReady.collectAsState()
@@ -104,7 +102,7 @@ class MainActivity : ComponentActivity() {
         val needsStop=StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
-        LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections" else if(page=="Bonding lab"&&!BondingFeature.available)page="Settings"}
+        LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections"}
         LaunchedEffect(Unit){
             if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
                 busy=true
@@ -140,8 +138,7 @@ class MainActivity : ComponentActivity() {
             if(busy)return
             scope.launch{
                 busy=true
-                try{if(quit&&!BondingFeature.stopAndAwait(this@MainActivity)){ShieldState.notice.value="Bonded relay stop not confirmed.";return@launch}
-                    val done=stopShieldAndRestore();pending=routing.pending
+                try{val done=stopShieldAndRestore();pending=routing.pending
                     if(quit&&done){LiveUpdater.controller.cancel();finishAndRemoveTask()}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){ShieldState.notice.value="Stop failed: "+e.javaClass.simpleName}
@@ -151,7 +148,7 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Icon(when(page){"Home"->Icons.Rounded.Home;"App connections"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Bonding lab"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
+                Icon(when(page){"Home"->Icons.Rounded.Home;"App connections"->Icons.Rounded.Apps;"Shizuku"->Icons.Rounded.SettingsInputAntenna;"Network diagnostics"->Icons.Rounded.Speed;"Updates"->Icons.Rounded.SystemUpdate;else->Icons.Rounded.Settings},null)
                 Spacer(Modifier.width(8.dp));Text(page,modifier=Modifier.weight(1f),maxLines=1)
                 Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(24.dp));Spacer(Modifier.width(4.dp));Text("NShield")
             }})},
@@ -166,8 +163,8 @@ class MainActivity : ComponentActivity() {
                     val experimental by LiveUpdater.experimentalEnabled.collectAsState()
                     N2K02UpdatePage(controller=LiveUpdater.controller,installGuard=LiveUpdater.installGuard,modifier=Modifier.padding(pad),experimentalEnabled=experimental,onExperimentalEnabledChange=LiveUpdater::setExperimentalEnabled)
                 }
-                "App connections"->AppConnectionsPage(excluded,editable=!needsStop&&!busy&&!bondingRunning,onToggle={pkg,enabled->
-                    if(!needsStop&&!busy&&!BondingFeature.running.value){
+                "App connections"->AppConnectionsPage(excluded,editable=!needsStop&&!busy,onToggle={pkg,enabled->
+                    if(!needsStop&&!busy){
                         val updated=AppSelection.sanitize(if(enabled)excluded-pkg else excluded+pkg,packageName)
                         if(prefs.edit().putStringSet("excludedApps",updated).commit())excluded=updated
                         else ShieldState.notice.value="Could not save app selection."
@@ -180,12 +177,10 @@ class MainActivity : ComponentActivity() {
                                 SettingsTile(Icons.Rounded.Apps,"App connections","${excluded.size} opted out",{page="App connections"})
                                 SettingsTile(Icons.Rounded.SettingsInputAntenna,"Shizuku",if(ready)"Ready" else permission?.title?:"Checking",{page="Shizuku"})
                                 SettingsTile(Icons.Rounded.Speed,"Network diagnostics","Native capabilities and parallel link calibration",{page="Network diagnostics"})
-                                if(BondingFeature.available)SettingsTile(Icons.Rounded.Speed,"Bonding lab","Experimental single-connection relay",{page="Bonding lab"})
                                 SettingsTile(Icons.Rounded.SystemUpdate,"Updates","Check for new versions",{page="Updates"})
                             }
                         }
                         "Network diagnostics"->NetworkDiagnosticsPage(permission,busy)
-                        "Bonding lab"->BondingFeature.Page(excluded,busy)
                         "Shizuku"->{
                             ShizukuSettingsPage(permission,busy,
                                 onRefresh={refresh++},
@@ -207,15 +202,15 @@ class MainActivity : ComponentActivity() {
                                         StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }
                                     Text("Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                    Text(when{bondingRunning->"Bonding mode running";busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
+                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
-                                    Button(onClick={if(bondingRunning)page="Bonding lab" else if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(bondingRunning||needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
+                                    Button(onClick={if(needsStop)stop()else if(ready)startNative()else page="Shizuku"},enabled=!busy&&(needsStop||permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
-                                        Spacer(Modifier.width(8.dp));Text(if(bondingRunning)"Manage bonding" else if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
+                                        Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else if(ready)"Start" else "Set up")
                                     }
-                                    Text(if(bondingRunning)"Opt-in bonded relay • Android VPN" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
+                                    Text("Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

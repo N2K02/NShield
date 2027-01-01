@@ -2,6 +2,7 @@
 mod distribution;
 mod adaptive;
 mod calibration;
+mod local_engine;
 use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
@@ -26,7 +27,7 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distribute(env:JNIEnv,_
     }
     let Some(u)=read(&env,&uids)else{return null_mut()};
     let Some(e)=read(&env,&existing)else{return null_mut()};
-    let result=distribution::plan(u,&e,wifi.max(0)as u32,cell.max(0)as u32);
+    let Some(result)=local_engine::plan(local_engine::Plan::Count(u,e,wifi.max(0)as u32,cell.max(0)as u32))else{return null_mut()};
     let Ok(out)=env.new_int_array(result.len()as i32)else{return null_mut()};
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
@@ -43,7 +44,7 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeWeighted(env:
     if env.get_array_length(&weights).ok()!=Some(ids.len() as i32){return null_mut();}
     let mut bytes=vec![0i64;ids.len()];
     if env.get_long_array_region(&weights,0,&mut bytes).is_err(){return null_mut();}
-    let result=adaptive::plan(&ids,&bytes,&fixed,wifi.max(0)as u32,cell.max(0)as u32);
+    let Some(result)=local_engine::plan(local_engine::Plan::Weighted(ids,bytes,fixed,wifi.max(0)as u32,cell.max(0)as u32))else{return null_mut()};
     let Ok(out)=env.new_int_array(result.len() as i32)else{return null_mut()};
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
@@ -81,8 +82,25 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeDirectional(e
     let n=ids.len();if env.get_array_length(&down).ok()!=Some(n as i32)||env.get_array_length(&up).ok()!=Some(n as i32){return null_mut();}
     let mut rx=vec![0i64;n];let mut tx=vec![0i64;n];
     if env.get_long_array_region(&down,0,&mut rx).is_err()||env.get_long_array_region(&up,0,&mut tx).is_err(){return null_mut();}
-    let result=adaptive::directional(&ids,&rx,&tx,&fixed,wd.max(0) as u32,wu.max(0) as u32,md.max(0) as u32,mu.max(0) as u32);
+    let Some(result)=local_engine::plan(local_engine::Plan::Directional(ids,rx,tx,fixed,[wd.max(0) as u32,wu.max(0) as u32,md.max(0) as u32,mu.max(0) as u32]))else{return null_mut()};
     let Ok(out)=env.new_int_array(result.len() as i32)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
+    out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_startLocalServer(_:JNIEnv,_:JClass)->jni::sys::jboolean{local_engine::start() as u8}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopLocalServer(_:JNIEnv,_:JClass){local_engine::stop();}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_observeLocalServer(_:JNIEnv,_:JClass,w:i64,m:i64,now:i64,elapsed:i64,wr:i64,wt:i64,mr:i64,mt:i64){
+    local_engine::observe([w,m],now,elapsed,[wr,wt,mr,mt]);
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_localWeights(env:JNIEnv,_:JClass,w:i64,m:i64,now:i64,wd:i32,wu:i32,md:i32,mu:i32)->jni::sys::jintArray{
+    let base=[wd.max(0)as u32,wu.max(0)as u32,md.max(0)as u32,mu.max(0)as u32];
+    let result=local_engine::weights([w,m],now,base).map(|n|n.min(i32::MAX as u32)as i32);
+    let Ok(out)=env.new_int_array(4)else{return null_mut()};
     if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
     out.into_raw()
 }

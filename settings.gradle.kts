@@ -16,15 +16,3 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NShield"
 include(":app")
-
-/* Bonding is deliberately not in the standard signed APK until the separate
-   source-pinned integration and the user-controlled relay are validated. */
-if (providers.gradleProperty("nshieldBonding").orNull == "true") {
-    val sdk = file("third_party/mqvpn/android")
-    require(sdk.resolve("settings.gradle.kts").isFile) { "Run scripts/prepare-bonding-sdk.sh first" }
-    includeBuild(sdk) {
-        dependencySubstitution {
-            substitute(module("com.mqvpn:sdk-core")).using(project(":sdk-core"))
-        }
-    }
-}
