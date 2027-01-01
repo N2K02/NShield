@@ -203,3 +203,6 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopEmbeddedRelay(_:JNI
 #[cfg(any(target_os="android",target_os="linux"))]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_embeddedRelayStatus(_:JNIEnv,_:JClass,id:i64)->i32{embedded_relay::status(id)}
+
+#[cfg(any(target_os="android",target_os="linux"))]
+mod internet_egress;

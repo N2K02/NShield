@@ -1,7 +1,7 @@
 //! Authenticated embedded Android relay. The initial packet endpoint answers
 //! only ICMP echo and UDP echo on the private test address. It does not proxy
 //! arbitrary Internet destinations or require root/TUN on the relay phone.
-use crate::{bonding, relay_identity};
+use crate::{bonding, relay_identity, internet_egress};
 use rustls::{ServerConnection, StreamOwned};
 use std::{
     fs, io::{self, Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream, Shutdown},
@@ -134,6 +134,7 @@ fn accept_one(listener:&TcpListener,cfg:&Arc<rustls::ServerConfig>,client:&[u8],
     Ok(Some(StreamOwned::new(conn,sock)))
 }
 fn session(w:StreamOwned<ServerConnection,TcpStream>,m:StreamOwned<ServerConnection,TcpStream>,c:Arc<Control>)->io::Result<()>{
+    let internet=w.conn.alpn_protocol()==Some(internet_egress::ALPN)&&m.conn.alpn_protocol()==Some(internet_egress::ALPN);
     let(a,aa)=UnixStream::pair()?;let(b,bb)=UnixStream::pair()?;
     let (packet,echo)=UnixDatagram::pair()?;packet.set_nonblocking(true)?;echo.set_nonblocking(true)?;
     let ended=Arc::new(AtomicBool::new(false));
@@ -141,12 +142,18 @@ fn session(w:StreamOwned<ServerConnection,TcpStream>,m:StreamOwned<ServerConnect
     let wc=c.clone();let we=ended.clone();let w=thread::spawn(move||lane_bridge(w,aa,wc,we));
     let mc=c.clone();let me=ended.clone();let m=thread::spawn(move||lane_bridge(m,bb,mc,me));
     let mut buf=[0u8;1500];
+    let mut egress=internet.then(internet_egress::Egress::new);
     while !stopped(&c)&&!worker.is_finished(){
-        match echo.recv(&mut buf){
-            Ok(n)=>{if let Some(p)=reply(&buf[..n]){let _=echo.send(&p);}},
-            Err(e) if temporary(&e)=>thread::sleep(Duration::from_millis(2)),
-            Err(_)=>break,
+        for _ in 0..32{
+            match echo.recv(&mut buf){
+                Ok(n)=>{if let Some(p)=reply(&buf[..n]){let _=echo.send(&p);}else if let Some(engine)=egress.as_mut(){engine.ingest(&buf[..n],Instant::now());}},
+                Err(e) if temporary(&e)=>break,
+                Err(_)=>{ended.store(true,Ordering::Release);break},
+            }
         }
+        if ended.load(Ordering::Acquire){break}
+        if let Some(engine)=egress.as_mut(){engine.tick(Instant::now(),&echo)}
+        thread::sleep(Duration::from_millis(2));
     }
     ended.store(true,Ordering::Release);
     let _=w.join();let _=m.join();let _=worker.join();
@@ -167,7 +174,8 @@ pub(crate) fn run(id:i64,dir:&Path,host:&str)->io::Result<()>{
         if created.is_err(){let _=fs::remove_dir_all(&staging);return created}
         if let Err(e)=fs::rename(&staging,dir){let _=fs::remove_dir_all(&staging);return Err(e)}
     }
-    let (cfg,client)=relay_identity::configuration(dir).map_err(|_|invalid("relay identity"))?;
+    let (mut cfg,client)=relay_identity::configuration(dir).map_err(|_|invalid("relay identity"))?;
+    Arc::get_mut(&mut cfg).ok_or_else(||invalid("TLS config ownership"))?.alpn_protocols=vec![internet_egress::ALPN.to_vec()];
     let wifi=TcpListener::bind((host,WIFI))?;let mobile=TcpListener::bind((host,MOBILE))?;
     wifi.set_nonblocking(true)?;mobile.set_nonblocking(true)?;
     c.status.store(1,Ordering::Release);
