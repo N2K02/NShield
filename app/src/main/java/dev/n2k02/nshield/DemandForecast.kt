@@ -30,7 +30,7 @@ internal object DemandForecast {
 }
 
 internal data class DirectionalDemand(val download:Map<Int,Long>,val upload:Map<Int,Long>){
-    fun totals():Map<Int,Long>=(download.keys+upload.keys).associateWith{uid->
+    fun totals():Map<Int,Long> = (download.keys+upload.keys).associateWith{uid->
         val rx=(download[uid]?:0L).coerceAtLeast(0)
         rx+(upload[uid]?:0L).coerceIn(0,Long.MAX_VALUE-rx)
     }

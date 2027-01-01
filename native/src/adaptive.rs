@@ -136,7 +136,7 @@ pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u3
         }
     }
     if selected.is_empty(){
-        if let Some(&id)=ordered.iter().min_by(|a,b|cost(d[a]).total_cmp(&cost(d[b])).then(a.cmp(b))){
+        if let Some(&id)=ordered.iter().min_by(|a,b|cost(d[*a]).total_cmp(&cost(d[*b])).then(a.cmp(b))){
             selected.insert(id);load=d[&id];
         }
     }
