@@ -3,9 +3,9 @@ object NativeCore {
     val available = try { System.loadLibrary("nshield"); true } catch (_: LinkageError) { false } catch (_: SecurityException) { false }
     /** 0: socket binding accepted; positive: errno; negative: unsupported/invalid. No traffic is sent. */
     @JvmStatic external fun probeSocketBinding(networkHandle:Long):Int
-    @JvmStatic external fun startLocalServer():Boolean
-    @JvmStatic external fun stopLocalServer()
-    @JvmStatic external fun observeLocalServer(wifi:Long,mobile:Long,now:Long,elapsed:Long,wifiRx:Long,wifiTx:Long,mobileRx:Long,mobileTx:Long)
+    @JvmStatic external fun startPlanningWorker():Boolean
+    @JvmStatic external fun stopPlanningWorker()
+    @JvmStatic external fun observePlanningWorker(wifi:Long,mobile:Long,now:Long,elapsed:Long,wifiRx:Long,wifiTx:Long,mobileRx:Long,mobileTx:Long)
     @JvmStatic external fun localWeights(wifi:Long,mobile:Long,now:Long,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
     @JvmStatic external fun rate(rx: Long, tx: Long, now: Long, lastRx: Long, lastTx: Long, lastMs: Long, vpn: Boolean): DoubleArray?
     @JvmStatic external fun distributeDirectional(uids:IntArray,down:LongArray,up:LongArray,existing:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?

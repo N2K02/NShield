@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
         val needsStop=StopPolicy.needsStop(status,active,pending)
         val snackbar=remember{SnackbarHostState()}
         LaunchedEffect(status,active){pending=routing.pending}
-        LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections"}
+        LaunchedEffect(Unit){if(page=="Permissions")page="Shizuku" else if(page=="Excluded apps")page="App connections" else if(page !in setOf("Home","Settings","Shizuku","App connections","Network diagnostics","Updates"))page="Home"}
         LaunchedEffect(Unit){
             if(routing.pending&&StopPolicy.canRestore(ShieldState.nativeActive.value,ShieldState.status.value)){
                 busy=true

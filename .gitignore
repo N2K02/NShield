@@ -9,6 +9,3 @@ networkcore/
 *.pass
 app/src/main/jniLibs/
 
-# Generated secret self-hosted relay pairing and identity files
-*.nshield-pairing.json
-relay-state/

@@ -89,11 +89,11 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeDirectional(e
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_startLocalServer(_:JNIEnv,_:JClass)->jni::sys::jboolean{local_engine::start() as u8}
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_startPlanningWorker(_:JNIEnv,_:JClass)->jni::sys::jboolean{local_engine::start() as u8}
 #[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopLocalServer(_:JNIEnv,_:JClass){local_engine::stop();}
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopPlanningWorker(_:JNIEnv,_:JClass){local_engine::stop();}
 #[no_mangle]
-pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_observeLocalServer(_:JNIEnv,_:JClass,w:i64,m:i64,now:i64,elapsed:i64,wr:i64,wt:i64,mr:i64,mt:i64){
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_observePlanningWorker(_:JNIEnv,_:JClass,w:i64,m:i64,now:i64,elapsed:i64,wr:i64,wt:i64,mr:i64,mt:i64){
     local_engine::observe([w,m],now,elapsed,[wr,wt,mr,mt]);
 }
 #[no_mangle]

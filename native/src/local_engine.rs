@@ -1,4 +1,4 @@
-//! Private in-process request/response server. No TCP listener, proxy, VPN,
+//! Private in-process planning worker. No TCP listener, proxy, VPN,
 //! third-party transport SDK, external relay, or payload access.
 //! The bounded worker owns planning and passive capacity learning.
 use std::sync::{Mutex,mpsc::{self,SyncSender}};
@@ -79,10 +79,10 @@ enum Request{
     Weights([i64;2],i64,[u32;4],SyncSender<[u32;4]>),
     Plan(Plan,SyncSender<Vec<i32>>),
 }
-struct Server{tx:SyncSender<Request>,join:JoinHandle<History>}
-static SERVER:Mutex<Option<Server>>=Mutex::new(None);
+struct Worker{tx:SyncSender<Request>,join:JoinHandle<History>}
+static WORKER:Mutex<Option<Worker>>=Mutex::new(None);
 static HISTORY:Mutex<Option<History>>=Mutex::new(None);
-fn launch(history:History)->std::io::Result<Server>{
+fn launch(history:History)->std::io::Result<Worker>{
     let (tx,rx)=mpsc::sync_channel(8);
     let join=thread::Builder::new().name("nshield-local-engine".into()).spawn(move||{
         let mut h=history;
@@ -95,30 +95,30 @@ fn launch(history:History)->std::io::Result<Server>{
         }
         h
     })?;
-    Ok(Server{tx,join})
+    Ok(Worker{tx,join})
 }
 pub fn start()->bool{
-    let Ok(mut server)=SERVER.lock()else{return false};
-    if server.is_some(){return true;}
+    let Ok(mut worker)=WORKER.lock()else{return false};
+    if worker.is_some(){return true;}
     let history=HISTORY.lock().ok().and_then(|mut h|h.take()).unwrap_or_default();
-    match launch(history){Ok(s)=>{*server=Some(s);true},Err(_)=>false}
+    match launch(history){Ok(s)=>{*worker=Some(s);true},Err(_)=>false}
 }
 pub fn stop(){
     // Lock through join so an older worker cannot replace a newer history.
-    let Ok(mut server)=SERVER.lock()else{return};
-    if let Some(s)=server.take(){
+    let Ok(mut worker)=WORKER.lock()else{return};
+    if let Some(s)=worker.take(){
         drop(s.tx);
         if let Ok(h)=s.join.join(){if let Ok(mut saved)=HISTORY.lock(){*saved=Some(h);}}
     }
 }
 fn submit(req:Request)->bool{
-    let Ok(server)=SERVER.lock()else{return false};
-    server.as_ref().is_some_and(|s|s.tx.try_send(req).is_ok())
+    let Ok(worker)=WORKER.lock()else{return false};
+    worker.as_ref().is_some_and(|s|s.tx.try_send(req).is_ok())
 }
 pub fn observe(handles:[i64;2],now:i64,elapsed:i64,bytes:[i64;4]){
-    // Never block the Android sampling thread; a busy server may drop telemetry.
-    if let Ok(server)=SERVER.try_lock(){
-        if let Some(s)=server.as_ref(){
+    // Never block the Android sampling thread; a busy worker may drop telemetry.
+    if let Ok(worker)=WORKER.try_lock(){
+        if let Some(s)=worker.as_ref(){
             let _=s.tx.try_send(Request::Observe(handles,now,elapsed,bytes));
         }
     }
@@ -157,7 +157,7 @@ mod tests{
         h.observe([1,1],22000,1000,[1000000;4]);
         assert_eq!(h.weights([1,2],22000,base),base);
     }
-    #[test]fn server_plan_and_shutdown(){
+    #[test]fn worker_plan_and_shutdown(){
         let s=launch(History::default()).unwrap();
         let (tx,rx)=mpsc::sync_channel(1);
         s.tx.send(Request::Plan(Plan::Count(vec![10001,10002,10003,10004],vec![],100,100),tx)).unwrap();

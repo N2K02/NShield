@@ -41,7 +41,7 @@ class NativeRoutingService:Service(){
                 .setOnlyAlertOnce(true).setContentText("No VPN • Wi-Fi and mobile data").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized()&&!routing.pending)
             check(ShieldState.status.value=="Starting native routing")
-            check(NativeCore.available&&NativeCore.startLocalServer()){ "Rust local planning server unavailable" }
+            check(NativeCore.available&&NativeCore.startPlanningWorker()){ "Rust planning worker unavailable" }
             ShieldState.log("Rust local planning server started")
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
@@ -89,16 +89,54 @@ class NativeRoutingService:Service(){
         ShieldState.wifiReady.value=w!=null;ShieldState.mobileReady.value=m!=null
         if(changed)ShieldState.log("System links: Wi-Fi="+(w!=null)+" mobile="+(m!=null))
     }
+    private class NetworkInterrupted(message:String):Exception(message)
+    private suspend fun restoreOwned():Boolean{
+        if(!ownJournal)return !routing.pending
+        val result=withContext(NonCancellable+Dispatchers.IO){routing.restore()}
+        ShieldState.log(result)
+        if(routing.pending){ShieldState.notice.value=result;return false}
+        ownJournal=false
+        ShieldState.routePlan.value=null
+        ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
+        return true
+    }
     private suspend fun session(){
-        val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter();val evidence=TrafficEvidence();val trafficWindow=TrafficAuditWindow()
+        var attempts=0
         try{
+            while(currentCoroutineContext().isActive){
+                try{runCycle();break}
+                catch(e:NetworkInterrupted){
+                    val restored=restoreOwned()
+                    if(!RecoveryPolicy.mayRetry(true,restored,PrivilegeAudit.authorized()&&routing.permitted,currentCoroutineContext().isActive))throw e
+                    ShieldState.status.value="Waiting for network recovery"
+                    ShieldState.internetHealth.value="Normal routing restored • reconnecting automatically"
+                    ShieldState.nativeWifi.value=null;ShieldState.nativeMobile.value=null
+                    ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
+                    ShieldState.linkActivity.value=LinkActivity("Waiting for both links",false)
+                    ShieldState.log("Network interrupted; normal routing restored; automatic retry")
+                    delay(RecoveryPolicy.delayMs(attempts))
+                    attempts=(attempts+1).coerceAtMost(3)
+                }
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){ShieldState.notice.value=e.message?.take(180)?:"System accelerator failed";ShieldState.log("System accelerator stopped: "+e.javaClass.simpleName)}
+        finally{
+            withContext(NonCancellable){
+                restoreOwned()
+                cleanup();stopSelf()
+            }
+        }
+    }
+    private suspend fun runCycle(){
+        val wm=InterfaceMeter();val mm=InterfaceMeter();val activity=LinkActivityMeter();val evidence=TrafficEvidence();val trafficWindow=TrafficAuditWindow()
+        run{
             val deadline=SystemClock.elapsedRealtime()+25_000
             while(true){
                 if(hasVpn())error("Existing VPN takes routing priority")
                 if(!PrivilegeAudit.authorized()||!routing.permitted)error("Shizuku authorization unavailable")
                 val w=valid(wifi);val m=valid(mobile);publishLinks(w,m)
                 if(w!=null&&m!=null&&defaultWifi())break
-                if(SystemClock.elapsedRealtime()>=deadline)error("Both validated networks unavailable")
+                if(SystemClock.elapsedRealtime()>=deadline)throw NetworkInterrupted("Both validated networks unavailable")
                 ShieldState.status.value="Waiting for Wi-Fi and mobile"
                 delay(350)
             }
@@ -113,7 +151,7 @@ class NativeRoutingService:Service(){
                 }
             }
             ShieldState.wifiHealth.value=healthy.first;ShieldState.mobileHealth.value=healthy.second
-            check(healthy.first.reachable&&healthy.second.reachable&&defaultWifi()&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore){"Physical internet check failed; no routing changes made"}
+            if(!(healthy.first.reachable&&healthy.second.reachable&&defaultWifi()&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore))throw NetworkInterrupted("Physical internet check failed; no routing changes made")
             ShieldState.internetHealth.value="Both physical links reachable"
             val nativeBinding=withContext(Dispatchers.IO){
                 NativeCore.probeSocketBinding(wifiBefore.networkHandle) to NativeCore.probeSocketBinding(mobileBefore.networkHandle)
@@ -182,7 +220,7 @@ class NativeRoutingService:Service(){
                 ShieldState.status.value=if(both)"System routing active" else "Recovering network"
                 if(!both){ShieldState.internetHealth.value="Checking network recovery";nextProbe=0}
                 if(w?.network!=probedWifi||m?.network!=probedMobile)nextProbe=0
-                if(sessionHealth.expired(both,now))error("Default Wi-Fi or mobile link lost; restoring normal routing")
+                if(sessionHealth.expired(both,now))throw NetworkInterrupted("Default Wi-Fi or mobile link lost")
                 if(both&&w!=null&&m!=null&&SystemClock.elapsedRealtime()>=nextProbe){
                     val wifiNetwork=w.network;val mobileNetwork=m.network
                     val good=withContext(Dispatchers.IO){
@@ -199,7 +237,7 @@ class NativeRoutingService:Service(){
                         failedChecks=if(ok)0 else failedChecks+1
                         ShieldState.internetHealth.value=if(ok)"Both physical links reachable" else "Internet check failed • retrying"
                         ShieldState.log("System physical internet check: "+if(ok)"passed" else "failed")
-                        if(failedChecks>=2)error("Internet check failed; restoring original routing")
+                        if(failedChecks>=2)throw NetworkInterrupted("Internet reachability check failed")
                     }
                     nextProbe=SystemClock.elapsedRealtime()+SamplingPolicy.probeMs(interactive,failedChecks>0)
                 }
@@ -223,7 +261,7 @@ class NativeRoutingService:Service(){
                     observedIntervals++;if(paired.bothObserved)pairedIntervals++;trafficWindow.record(paired)
                     if(both&&w!=null&&m!=null&&audit.result==RoutingAuditResult.CELLULAR&&failedChecks==0&&
                         ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true){
-                        NativeCore.observeLocalServer(w.network.networkHandle,m.network.networkHandle,SystemClock.elapsedRealtime(),
+                        NativeCore.observePlanningWorker(w.network.networkHandle,m.network.networkHandle,SystemClock.elapsedRealtime(),
                             paired.elapsedMs,paired.wifi.rx,paired.wifi.tx,paired.mobile.rx,paired.mobile.tx)
                     }
                 }
@@ -252,22 +290,11 @@ class NativeRoutingService:Service(){
                 }
                 delay(SamplingPolicy.delayMs(interactive,!both||failedChecks>0||failedAudits>0))
             }
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){ShieldState.notice.value=e.message?.take(180)?:"System accelerator failed";ShieldState.log("System accelerator stopped: "+e.javaClass.simpleName)}
-        finally{
-            withContext(NonCancellable){
-                if(ownJournal){
-                    val result=withContext(Dispatchers.IO){routing.restore()}
-                    ShieldState.log(result)
-                    if(routing.pending)ShieldState.notice.value=result
-                }
-                cleanup();stopSelf()
-            }
         }
     }
     private fun cleanup(){
         alive=false
-        if(NativeCore.available)NativeCore.stopLocalServer()
+        if(NativeCore.available)NativeCore.stopPlanningWorker()
         runCatching{Shizuku.removeBinderDeadListener(death)}
         leases.forEach{runCatching{cm.unregisterNetworkCallback(it)}};leases.clear()
         wifi=null;mobile=null

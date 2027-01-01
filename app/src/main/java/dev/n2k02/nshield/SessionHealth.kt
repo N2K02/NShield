@@ -8,3 +8,11 @@ internal class SessionHealth(private val graceMs:Long=15_000){
         return now-since>=graceMs
     }
 }
+
+// Retry only network-related interruptions. Authorization, policy ownership,
+// UID reuse and restore failures must terminate rather than overwrite state.
+internal object RecoveryPolicy{
+    fun delayMs(attempt:Int):Long=when(attempt.coerceAtLeast(0)){0->2000L;1->5000L;2->10000L;else->30000L}
+    fun mayRetry(networkFailure:Boolean,restored:Boolean,authorized:Boolean,active:Boolean)=
+        networkFailure&&restored&&authorized&&active
+}

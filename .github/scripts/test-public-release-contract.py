@@ -121,9 +121,9 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertIn('sync_channel(8)', engine)
         self.assertNotIn('TcpListener', engine)
         service = (src / 'java/dev/n2k02/nshield/NativeRoutingService.kt').read_text()
-        self.assertIn('NativeCore.startLocalServer()', service)
-        self.assertIn('NativeCore.stopLocalServer()', service)
-        self.assertIn('NativeCore.observeLocalServer(', service)
+        self.assertIn('NativeCore.startPlanningWorker()', service)
+        self.assertIn('NativeCore.stopPlanningWorker()', service)
+        self.assertIn('NativeCore.observePlanningWorker(', service)
 
     def test_signed_release_completes_and_verifies_asset(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
