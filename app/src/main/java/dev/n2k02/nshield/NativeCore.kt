@@ -13,6 +13,8 @@ object NativeCore {
     @JvmStatic external fun measuredCapacity(wifi:Long,mobile:Long,now:Long):IntArray?
     @JvmStatic external fun recommendDemand(epoch:Long,observedAt:Long,now:Long,nextMove:Long,mobile:IntArray,fixed:IntArray,foreground:IntArray,classes:IntArray,evidence:LongArray,policy:Boolean):IntArray?
     @JvmStatic external fun observeDemandBalance(epoch:Long,now:Long,mobile:IntArray,paired:LongArray,verified:Boolean):Int
+    @JvmStatic external fun cellularMode(hardware:Int,observed:Boolean,data:Int,slots:IntArray):Int
+    @JvmStatic external fun wifiWorkers(solo:Long,parallel:Long,overlap:Long,allowed:Boolean):Int
     @JvmStatic external fun liveMove(uids:IntArray,down:LongArray,up:LongArray,current:IntArray,locked:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):Int
     @JvmStatic external fun distributeDirectional(uids:IntArray,down:LongArray,up:LongArray,existing:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
     @JvmStatic external fun distributeWeighted(uids:IntArray,weights:LongArray,existing:IntArray,wifiKbps:Int,cellKbps:Int):IntArray?

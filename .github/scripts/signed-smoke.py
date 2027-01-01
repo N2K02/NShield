@@ -26,6 +26,22 @@ def target(label):
     raise AssertionError('Missing UI control '+label)
 def tap(label):
     x,y=target(label);shell(f'input tap {x} {y}');time.sleep(2)
+def switch_node(expected=None):
+    for _ in range(12):
+        try:
+            matches=[n for n in nodes() if n.get('package')==PKG and n.get('checkable')=='true' and
+                'Accelerator power' in (n.get('text'),n.get('content-desc'))]
+            if len(matches)==1 and (expected is None or matches[0].get('checked')==str(expected).lower()):
+                return matches[0]
+        except (ValueError,ET.ParseError,subprocess.CalledProcessError):pass
+        time.sleep(1)
+    raise AssertionError('Missing actual accelerator switch checked='+str(expected))
+def tap_switch(expected):
+    node=switch_node(not expected)
+    assert node.get('enabled')=='true', 'Switch unavailable at safe transition'
+    x1,y1,x2,y2=map(int,re.findall(r'\d+',node.get('bounds','')))
+    shell(f'input tap {(x1+x2)//2} {(y1+y2)//2}')
+    switch_node(expected)
 def healthy():
     assert shell('pidof '+PKG), 'App process not running'
     assert PKG not in adb('logcat','-b','crash','-d'), 'App crash'
@@ -35,13 +51,13 @@ adb('install','-g',probe)
 out=adb('shell','am instrument -w dev.n2k02.nshield.probe/.NativeProbe');print(out)
 assert 'NSHIELD_NATIVE_ASSERTIONS_PASSED' in out
 before=shell('settings get secure mobile_data_preferred_uids')
-adb('logcat','-c');launch();target('OFF • Turn on');healthy()
-tap('OFF • Turn on');target('ON • Turn off');healthy()
+adb('logcat','-c');launch();switch_node(False);healthy()
+tap_switch(True);healthy()
 # Own-package replacement and process restart preserve enabled intent, but don't bypass missing privileges.
-adb('install','-r',apk);launch();target('ON • Turn off');healthy()
-shell(f'am force-stop {PKG}');launch();target('ON • Turn off');healthy()
-tap('ON • Turn off');target('OFF • Turn on');healthy()
-shell(f'am force-stop {PKG}');launch();target('OFF • Turn on');healthy()
+adb('install','-r',apk);launch();switch_node(True);healthy()
+shell(f'am force-stop {PKG}');launch();switch_node(True);healthy()
+tap_switch(False);healthy()
+shell(f'am force-stop {PKG}');launch();switch_node(False);healthy()
 assert shell('settings get secure mobile_data_preferred_uids')==before,'Unexpected route write'
 print('SIGNED_RUNTIME_PERSISTENCE_PASSED: native, ON replacement/restart, OFF restart, no service/route write')
 
@@ -58,12 +74,22 @@ def image(label):
     p=out/(label+'.png');p.write_bytes(data)
     assert len(data)>10000
     return Image.open(p).convert('RGB')
-def fill_color(label,shot):
-    matches=[n for n in nodes() if n.get('package')==PKG and label in (n.get('text'),n.get('content-desc'))]
-    assert matches,label
-    bounds=tuple(map(int,re.findall(r'\d+',matches[-1].get('bounds'))))
-    assert bounds[2]>bounds[0] and bounds[3]>bounds[1]
-    return Counter(shot.crop(bounds).getdata()).most_common(1)[0][0]
+def middle_color(shot,node,x0,x1,y0,y1):
+    l,t,r,b=map(int,re.findall(r'\d+',node.get('bounds','')))
+    assert r>l and b>t
+    crop=(int(l+(r-l)*x0),int(t+(b-t)*y0),int(l+(r-l)*x1),int(t+(b-t)*y1))
+    return Counter(shot.crop(crop).getdata()).most_common(1)[0][0]
+def role_colors(shot):
+    # ON switch thumb sits on the right; left inner track is system primary.
+    power=switch_node(True)
+    primary=middle_color(shot,power,.15,.45,.35,.65)
+    # The actual selected Home nav item contains the accent indicator; exclude
+    # the label and rounded outer edges, sampling the top-centre indicator.
+    selected=[n for n in nodes() if n.get('package')==PKG and n.get('selected')=='true' and
+              'Home' in (n.get('text'),n.get('content-desc'))]
+    assert len(selected)==1,'Missing selected Home navigation semantics'
+    nav=middle_color(shot,selected[0],.35,.65,.20,.50)
+    return primary,nav
 def apply_seed(value):
     p=json.dumps({'android.theme.customization.system_palette':value,'android.theme.customization.theme_style':'TONAL_SPOT'},separators=(',',':'))
     shell("settings put secure theme_customization_overlay_packages '"+p+"'")
@@ -72,10 +98,10 @@ def palette_frame(mode,seed,previous=None):
     # Actual live theme changes may recreate the Activity. Wait for selected role to update.
     for _ in range(20):
         launch()
-        target('OFF • Turn on')
+        switch_node(True)
         shot=image(mode+'-'+seed)
-        c=fill_color('OFF • Turn on',shot)
-        if c!=previous:
+        c=role_colors(shot)
+        if previous is None or all(x!=y for x,y in zip(c,previous)):
             if mode=='dark':
                 count=Counter(shot.getdata())
                 assert count[(16,16,16)]>shot.width*shot.height*.07,'Missing neutral dark root'
@@ -84,12 +110,14 @@ def palette_frame(mode,seed,previous=None):
         time.sleep(2)
     raise AssertionError('System role did not update')
 try:
+    tap_switch(True)
     a=palette_frame('dark','006E3C')
     b=palette_frame('dark','B3261E',a)
     assert a!=b
     a=palette_frame('light','006E3C')
     b=palette_frame('light','B3261E',a)
     assert a!=b
+    tap_switch(False)
     shell('cmd uimode night yes');shell('settings put system font_scale 1.5')
     launch();tap('Settings');target('App connections');target('Shizuku');image('dark-large-settings')
     print('NSHIELD_SIGNED_SYSTEM_PALETTES_LARGE_SETTINGS_OK',flush=True)
@@ -99,3 +127,14 @@ finally:
     if font=='null':shell('settings delete system font_scale')
     else:shell('settings put system font_scale '+font)
     shell('cmd uimode night no')
+
+# Same signed production UI with explicitly synthetic no-SIM evidence in the
+# signed instrumented process. The real classifier JNI and UI are exercised;
+# Android hardware is not spoofed and secure routing setting stays untouched.
+outcome=adb('shell','am instrument -w -e wifiOnly true dev.n2k02.nshield.probe/.NativeProbe');print(outcome)
+assert 'NSHIELD_SYNTHETIC_NO_SIM_SIGNED_UI_AND_JNI_PASSED' in outcome
+assert shell('settings get secure mobile_data_preferred_uids')==before
+try:
+    data=subprocess.check_output(['adb','exec-out','run-as',PKG,'cat','cache/nshield-no-sim-ui.png'],stderr=subprocess.DEVNULL,timeout=30)
+    if data.startswith(b'\x89PNG'):(out/'synthetic-no-sim.png').write_bytes(data)
+except (subprocess.CalledProcessError,subprocess.TimeoutExpired):pass # minified stable may not be debuggable; marker still mandatory.

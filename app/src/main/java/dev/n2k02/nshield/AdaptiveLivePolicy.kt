@@ -13,7 +13,7 @@ internal object AdaptiveLivePolicy{
     fun permitted(c:Context,wifi:Network,mobile:Network):Boolean=runCatching{
         val pm=c.getSystemService(PowerManager::class.java)?:return false
         if(pm.isPowerSaveMode||Build.VERSION.SDK_INT>=29&&pm.currentThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE)return false
-        if(!ShieldRun.enabled.value||!communicationClear(c))return false
+        if(!ShieldRun.enabled.value||!communicationClear(c)||!CellularAvailability.read(c).dualEligible)return false
         val cm=c.getSystemService(ConnectivityManager::class.java)?:return false
         if(cm.restrictBackgroundStatus==ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)return false
         val w=cm.getNetworkCapabilities(wifi)?:return false;val m=cm.getNetworkCapabilities(mobile)?:return false

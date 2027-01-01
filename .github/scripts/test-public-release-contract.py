@@ -23,6 +23,24 @@ class PublicReleaseContract(unittest.TestCase):
         self.assertEqual(entries[0].find("location").get("file"), "src/main/AndroidManifest.xml")
         self.assertNotIn('tools:ignore="NotificationPermission"', (ROOT/"app/src/main/AndroidManifest.xml").read_text())
 
+    def test_wifi_only_and_parallelism_scope(self):
+        source=ROOT/"app/src/main/java/dev/n2k02/nshield"
+        mode=(source/"CellularAvailability.kt").read_text()
+        passive=(source/"WifiOnlyDiagnostics.kt").read_text()
+        service=(source/"NativeRoutingService.kt").read_text()
+        run=(source/"ShieldRun.kt").read_text()
+        probe=(source/"ParallelLinkProbe.kt").read_text()
+        # No new privileged telephony permission or network mutation in adapter/display.
+        self.assertNotIn("READ_PHONE_STATE",(ROOT/"app/src/main/AndroidManifest.xml").read_text())
+        self.assertNotIn(".requestNetwork(",mode+passive)
+        self.assertNotIn(".openConnection(",passive)
+        self.assertIn("cellularStartPath(mode,existing.pending)",run)
+        self.assertIn("transport==NetworkCapabilities.TRANSPORT_CELLULAR&&!CellularAvailability.refresh(this).dualEligible",service)
+        self.assertIn("NET_CAPABILITY_NOT_METERED",probe)
+        self.assertIn("ShieldRun.admission.reserve",probe)
+        self.assertIn("transfer(w,PAYLOAD/2,::allowed)",probe)
+        self.assertIn("checked=desiredEnabled",(source/"MainActivity.kt").read_text())
+
     def test_token_free_source(self):
         for p in (ROOT / '.github/workflows').glob('*.yml'):
             source = p.read_text()
@@ -32,10 +50,10 @@ class PublicReleaseContract(unittest.TestCase):
 
     def test_runtime_uses_public_release_adapter(self):
         build = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertIn('val updaterVersion = "0.1.0-exp-f5b2db900457"', build)
+        self.assertIn('val updaterVersion = "0.1.0-exp-11a68d0c2f74"', build)
         self.assertIn('strictly(updaterVersion)', build)
         self.assertIn('detachedConfiguration(dependency)', build)
-        self.assertIn('c0e408f754269ff56a32f541b53ec6b8178c3f95a1398bb4c5550e55590b6fa4', build)
+        self.assertIn('163ef0ec28efa79f458cea2901d2da613fb25ce2d61aad7d2fc956963621f698', build)
         for p in (ROOT / 'app/src').rglob('*.kt'):
             if '/test/' not in str(p):
                 self.assertNotIn('publishedSource = PublishedUpdateSource(', p.read_text(), str(p))

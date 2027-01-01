@@ -1,6 +1,7 @@
 package dev.n2k02.nshield
 import kotlinx.coroutines.flow.MutableStateFlow
 object ShieldState {
+    internal val cellularMode=MutableStateFlow(CellularMode.UNKNOWN)
     internal val frameworkAudit = MutableStateFlow(RoutingAuditResult.NOT_CHECKED)
     internal val allocationStatus=MutableStateFlow("Not started")
     internal val routePlan = MutableStateFlow<RoutePlan?>(null)

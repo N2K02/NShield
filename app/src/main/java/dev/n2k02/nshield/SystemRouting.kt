@@ -210,7 +210,7 @@ class SystemRouting(private val context:Context) {
             if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",false).putBoolean("absent",before==null)
                 .putString("before",before?:"").putString("applied",next).commit())return@synchronized "Could not save rollback journal."
             if(read()!=before||context.getSystemService(ConnectivityManager::class.java).activeNetwork!=expectedDefault||selectionUids(filtered)!=expectedIds){clear();return@synchronized "Network, app identity or preference changed; no write made."}
-            if(!ShieldRun.enabled.value||!AdaptiveLivePolicy.communicationClear(context)){clear();return@synchronized "Active communication protected; no write made."}
+            if(!ShieldRun.enabled.value||!AdaptiveLivePolicy.communicationClear(context)||!CellularAvailability.read(context).dualEligible){clear();return@synchronized "Device policy or active communication protected; no write made."}
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return@synchronized "Write or verification failed. Use Restore to resolve the saved journal."
             }

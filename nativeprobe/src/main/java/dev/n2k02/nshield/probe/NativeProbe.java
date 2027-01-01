@@ -2,6 +2,11 @@ package dev.n2k02.nshield.probe;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.os.Bundle;
 import android.util.Log;
 import java.lang.reflect.Method;
@@ -9,8 +14,8 @@ import java.util.Arrays;
 
 /** Signed instrumentation of the installed APK's real JNI, no target library in fixture. */
 public final class NativeProbe extends Instrumentation {
-    private boolean guardOnly=false;
-    @Override public void onCreate(Bundle args){super.onCreate(args);guardOnly=args!=null&&"true".equals(args.getString("guard"));start();}
+    private boolean guardOnly=false,wifiOnlyFixture=false;
+    @Override public void onCreate(Bundle args){super.onCreate(args);guardOnly=args!=null&&"true".equals(args.getString("guard"));wifiOnlyFixture=args!=null&&"true".equals(args.getString("wifiOnly"));start();}
     /** Actual target's admission gate, read-only routing state. No test hook in product. */
     private void guardCheck(boolean expectIdle) throws Exception {
         Context context=getTargetContext();
@@ -35,10 +40,90 @@ public final class NativeProbe extends Instrumentation {
         }finally{((AutoCloseable)lease).close();}
         check((Boolean)preflight.invoke(null,context),"failed/abandoned lease closes and returns idle admission");
     }
+    private AccessibilityNodeInfo label(AccessibilityNodeInfo n,String wanted,boolean switchOnly){
+        if(n==null)return null;
+        if((wanted.contentEquals(n.getText()==null?"":n.getText())||
+            wanted.contentEquals(n.getContentDescription()==null?"":n.getContentDescription()))&&
+            (!switchOnly||n.isCheckable()))return n;
+        for(int i=0;i<n.getChildCount();i++){
+            AccessibilityNodeInfo found=label(n.getChild(i),wanted,switchOnly);
+            if(found!=null)return found;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo scrollable(AccessibilityNodeInfo n){
+        if(n==null)return null;if(n.isScrollable())return n;
+        for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo found=scrollable(n.getChild(i));if(found!=null)return found;}
+        return null;
+    }
+    /** Actual signed target UI using synthetic known-no-SIM evidence only.
+     * No production override, telephony setting or test permission grant. */
+    @SuppressWarnings({"rawtypes","unchecked"})
+    private void wifiOnlyScenario()throws Exception{
+        Context c=getTargetContext();ClassLoader loader=c.getClassLoader();
+        Class<?> bridge=loader.loadClass("dev.n2k02.nshield.NativeCore");
+        Method mode=bridge.getMethod("cellularMode",int.class,boolean.class,int.class,int[].class);
+        check((Integer)mode.invoke(null,1,false,1,new int[]{1,1})==2,"signed no-SIM Rust classification");
+        check((Integer)mode.invoke(null,0,false,-1,new int[]{})==1,"signed no-hardware classification");
+        check((Integer)mode.invoke(null,1,false,0,new int[]{2})==4,"disabled SIM not absent");
+        check((Integer)mode.invoke(null,1,false,1,new int[]{1,0})==0,"unknown slot not absent");
+        check((Integer)mode.invoke(null,1,false,1,new int[]{1,2})==3,"active second SIM");
+        Method workers=bridge.getMethod("wifiWorkers",long.class,long.class,long.class,boolean.class);
+        check((Integer)workers.invoke(null,1150L,1000L,400L,true)==2,"measured two-worker recommendation");
+        check((Integer)workers.invoke(null,1149L,1000L,400L,true)==1,"no material parallel benefit");
+        check((Integer)workers.invoke(null,1150L,1000L,0L,true)==0,"no overlap no evidence");
+        // Launch the actual signed MainActivity. Inject synthetic evidence by its
+        // own StateFlow only in the signed instrumented process; no override in APK.
+        Intent intent=new Intent().setClassName(c.getPackageName(),"dev.n2k02.nshield.MainActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        Activity activity=startActivitySync(intent);waitForIdleSync();
+        Class<?> shield=loader.loadClass("dev.n2k02.nshield.ShieldState");
+        Object state=shield.getField("INSTANCE").get(null);
+        Method getter=Arrays.stream(shield.getMethods()).filter(m->m.getName().startsWith("getCellularMode")&&m.getParameterCount()==0)
+            .findFirst().orElseThrow(()->new IllegalStateException("Cellular mode getter missing"));
+        Object flow=getter.invoke(state);
+        Class<?> stateFlow=loader.loadClass("kotlinx.coroutines.flow.MutableStateFlow");
+        Method setValue=stateFlow.getMethod("setValue",Object.class),getValue=stateFlow.getMethod("getValue");
+        Object previous=getValue.invoke(flow);
+        Object noSim=Enum.valueOf((Class)loader.loadClass("dev.n2k02.nshield.CellularMode"),"NO_SIM");
+        Class<?> run=loader.loadClass("dev.n2k02.nshield.ShieldRun");
+        Object coordinator=run.getField("INSTANCE").get(null);
+        Method set=run.getMethod("set",Context.class,boolean.class);
+        try{
+            runOnMainSync(()->{try{setValue.invoke(flow,noSim);check((Boolean)set.invoke(coordinator,c,true),"persisted synthetic ON");}
+                catch(Exception e){throw new RuntimeException(e);}});
+            AccessibilityNodeInfo root=null;boolean shown=false;
+            for(int i=0;i<25;i++){
+                Thread.sleep(200);root=getUiAutomation().getRootInActiveWindow();
+                AccessibilityNodeInfo sw=label(root,"Accelerator power",true);
+                if(label(root,"Wi-Fi diagnostics",false)!=null&&sw!=null&&sw.isChecked()){shown=true;break;}
+            }
+            check(shown,"actual Wi-Fi-only Home and checked ON switch");
+            check(label(root,"Mobile data",false)==null,"absent cellular card hidden");
+            boolean wifiCard=label(root,"Wi-Fi",false)!=null;
+            for(int i=0;i<3&&!wifiCard;i++){
+                AccessibilityNodeInfo sc=scrollable(root);if(sc==null||!sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))break;
+                Thread.sleep(350);root=getUiAutomation().getRootInActiveWindow();
+                check(label(root,"Mobile data",false)==null,"absent cellular card hidden when scrolling");
+                wifiCard=label(root,"Wi-Fi",false)!=null;
+            }
+            check(wifiCard,"actual Wi-Fi card retained");
+            Bitmap image=getUiAutomation().takeScreenshot();
+            if(image!=null){try(FileOutputStream out=new FileOutputStream(new File(c.getCacheDir(),"nshield-no-sim-ui.png"))){image.compress(Bitmap.CompressFormat.PNG,100,out);}finally{image.recycle();}}
+        }finally{
+            runOnMainSync(()->{try{set.invoke(coordinator,c,false);setValue.invoke(flow,previous);activity.finish();}
+                catch(Exception e){throw new RuntimeException(e);}});
+        }
+    }
     private static void check(boolean b,String label){if(!b)throw new AssertionError(label);}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            if(wifiOnlyFixture){
+                wifiOnlyScenario();
+                result.putString("stream","\nNSHIELD_SYNTHETIC_NO_SIM_SIGNED_UI_AND_JNI_PASSED\n");
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(guardOnly){
                 guardCheck(true);
                 result.putString("stream","\nNSHIELD_HOST_IDLE_LEASE_PASSED\n");

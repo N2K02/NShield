@@ -17,6 +17,9 @@ import kotlinx.coroutines.withContext
 internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
     val context=LocalContext.current
     val active by ShieldState.nativeActive.collectAsState()
+    val cellular by ShieldState.cellularMode.collectAsState()
+    val desired by ShieldRun.enabled.collectAsState()
+    var wifiResult by remember{mutableStateOf<WifiParallelReading?>(null)}
     val wifiReady by ShieldState.wifiReady.collectAsState()
     val mobileReady by ShieldState.mobileReady.collectAsState()
     val scope=rememberCoroutineScope()
@@ -29,7 +32,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Native network capabilities",style=MaterialTheme.typography.titleMedium)
-                Text(if(active)"Rust planning engine • Automatic link optimisation" else "Rust planning engine starts with NShield",style=MaterialTheme.typography.bodySmall)
+                Text(if(cellular.wifiOnly)"Wi-Fi-only mode uses normal Android routing and passive diagnostics." else if(active)"Rust planning engine • Automatic link optimisation" else "Rust planning engine starts with NShield",style=MaterialTheme.typography.bodySmall)
                 for(name in listOf("NETWORK_FACTORY","MANAGE_TEST_NETWORKS","CREATE_APP_SPECIFIC_NETWORK")){
                     val grant=state?.grants?.firstOrNull{it.name==name}?.granted
                     ShizukuDiagnosticRow(when(name){"NETWORK_FACTORY"->"Network factory";"MANAGE_TEST_NETWORKS"->"Test networks";else->"App-specific network"},when(grant){true->"GRANTED";false->"DENIED";null->"UNKNOWN"},grant==true)
@@ -38,7 +41,32 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
                 Text("Test-network or socket access does not establish a virtual default Wi-Fi or a bonded connection.",style=MaterialTheme.typography.bodySmall)
             }
         }
-        Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
+        if(cellular.wifiOnly)Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
+            Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Text("Wi-Fi parallel diagnostic",style=MaterialTheme.typography.titleMedium)
+                Text("Compare one connection with two concurrent requests over the same unmetered Wi-Fi. About 4 MiB total, only when you tap. This measures NShield's own test transfers, not acceleration of other apps.",style=MaterialTheme.typography.bodySmall)
+                Button(enabled=desired&&!active&&!testing&&!busy,onClick={
+                    testing=true;wifiResult=null;testMessage=""
+                    scope.launch{
+                        try{
+                            wifiResult=ParallelLinkProbe.runWifi(context.applicationContext)
+                            testMessage=if(wifiResult==null)"Test incomplete or protected by network, device or session safety policy." else "Measured equal-payload test completed."
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){testMessage="Wi-Fi parallel test failed."}
+                        finally{testing=false}
+                    }
+                },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text(if(testing)"Testing Wi-Fi…" else "Test Wi-Fi parallel requests")}
+                wifiResult?.let{r->
+                    fun rate(k:Int)=String.format(java.util.Locale.ROOT,"%.1f Mbps",k/1000.0)
+                    Text("Single connection: "+rate(r.solo.kbps))
+                    Text("Two concurrent requests: "+rate(r.combinedKbps),style=MaterialTheme.typography.titleLarge)
+                    Text("Measured overlapping reads: "+r.overlapMs+" ms")
+                    Text(if(r.workers==2)"Two requests improved this measured transfer." else "One connection was the safer measured choice.",style=MaterialTheme.typography.bodyMedium)
+                }
+                if(testMessage.isNotEmpty())Text(testMessage,style=MaterialTheme.typography.bodySmall)
+                Text("Updates may offer actual Wi-Fi parallel downloads for supported verified APK transfers.",style=MaterialTheme.typography.bodySmall)
+            }
+        }else Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
                 Text("Compare independent downloads, then split a parallel test according to measured speeds. Uses Cloudflare, about 8 MiB total (up to 5.75 MiB mobile) plus overhead. Recent results inform the next Start; active routes are unchanged.",style=MaterialTheme.typography.bodySmall)

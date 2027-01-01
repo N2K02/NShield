@@ -33,6 +33,19 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
                 }
                 StatusPill(if(state==null)"Checking connection" else if(ready)"CONNECTED · SHELL READY" else "ACTION REQUIRED",ready)
                 Text(state?.detail?:"Checking live Shizuku authorization.",style=MaterialTheme.typography.bodyMedium)
+                when(state?.action){
+                    SetupAction.CONNECT->Button(enabled=!busy,onClick={
+                        val opened=runCatching{
+                            val intent=context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                                ?:context.packageManager.getLaunchIntentForPackage("dev.n2k02.localadb")
+                            if(intent==null)false else {context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}
+                        }.getOrDefault(false)
+                        if(!opened)runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://shizuku.rikka.app/guide/setup/")))}
+                        onRefresh()
+                    },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Open Shizuku")}
+                    SetupAction.AUTHORIZE->Button(enabled=!busy,onClick=onAuthorize,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Authorize Shizuku")}
+                    else->{}
+                }
             }
         }
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
@@ -52,20 +65,7 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Manage access",style=MaterialTheme.typography.titleMedium)
-                when(state?.action){
-                    SetupAction.CONNECT->Button(enabled=!busy,onClick={
-                        val opened=runCatching{
-                            val intent=context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                                ?:context.packageManager.getLaunchIntentForPackage("dev.n2k02.localadb")
-                            if(intent==null)false else {context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}
-                        }.getOrDefault(false)
-                        if(!opened)runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://shizuku.rikka.app/guide/setup/")))}
-                        onRefresh()
-                    },modifier=Modifier.fillMaxWidth()){Text("Open Shizuku")}
-                    SetupAction.AUTHORIZE->Button(enabled=!busy,onClick=onAuthorize,modifier=Modifier.fillMaxWidth()){Text("Grant Shizuku access")}
-                    SetupAction.GRANT->Button(enabled=!busy,onClick=onGrant,modifier=Modifier.fillMaxWidth()){Text(if(busy)"Granting…" else "Grant network permission")}
-                    else->{}
-                }
+                if(state?.action==SetupAction.GRANT)Button(enabled=!busy,onClick=onGrant,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text(if(busy)"Granting…" else "Grant network permission")}
                 if(state!=null&&!ready)OutlinedButton(enabled=!busy,onClick={
                     runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://shizuku.rikka.app/guide/setup/")))}
                 },modifier=Modifier.fillMaxWidth()){Text("Shizuku setup guide")}

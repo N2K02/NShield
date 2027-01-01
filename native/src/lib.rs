@@ -6,6 +6,7 @@ mod local_engine;
 mod live_allocation;
 mod demand_forecast;
 mod demand_session;
+mod link_mode;
 use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
@@ -200,4 +201,12 @@ fn demand_longs(e:&JNIEnv,a:&jni::objects::JLongArray,max:usize)->Option<Vec<i64
  if epoch<=0||now<0||verified>1{return 0}
  let(Some(mobile),Some(v))=(demand_ints(&env,&mobile,10000),demand_longs(&env,&paired,4))else{return 0};if v.len()!=4||v.iter().any(|n|*n<0){return 0}
  demand_session::observe(epoch as u64,now as u64,&mobile,[v[0]as u64,v[1]as u64,v[2]as u64,v[3]as u64],verified==1)
+}
+
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_cellularMode(env:JNIEnv,_:JClass,hardware:i32,observed:u8,data:i32,slots:jni::objects::JIntArray)->i32{
+ if observed>1{return 0} let Some(slots)=demand_ints(&env,&slots,4)else{return 0};
+ link_mode::classify(hardware,observed==1,data,&slots)
+}
+#[no_mangle] pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_wifiWorkers(_:JNIEnv,_:JClass,solo:i64,parallel:i64,overlap:i64,allowed:u8)->i32{
+ if allowed>1{return 0} link_mode::wifi_workers(solo,parallel,overlap,allowed==1)
 }

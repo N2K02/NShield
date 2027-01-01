@@ -28,11 +28,11 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 val themeVersion = "0.1.0-exp-bbf520932885"
-val updaterVersion = "0.1.0-exp-f5b2db900457"
+val updaterVersion = "0.1.0-exp-11a68d0c2f74"
 val networkcoreVersion = "0.1.0-exp-0da0bf8b156e"
 val sharedHashes = mapOf(
     "theme" to "dcb9757972cdc9c35683446157456371b9269a3ceb307e1c4f830e2b3878b812",
-    "updater" to "c0e408f754269ff56a32f541b53ec6b8178c3f95a1398bb4c5550e55590b6fa4",
+    "updater" to "163ef0ec28efa79f458cea2901d2da613fb25ce2d61aad7d2fc956963621f698",
     "networkcore" to "274d5549e4918b3be87618b368bcd51a68c9b189e5e4a87ead7b5eaf1c52bcb7"
 )
 configurations.configureEach {

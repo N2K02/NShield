@@ -32,19 +32,29 @@ internal object ShieldRun{
     }
     @Synchronized fun request(c:Context,foreground:Boolean=false){
         init(c)
-        if(!enabled.value||admission.runningOrQueued()||ShieldState.nativeActive.value)return
+        if(!enabled.value){if(foreground)CellularAvailability.refresh(c);return}
+        if(admission.runningOrQueued()||ShieldState.nativeActive.value)return
         if(admission.installing()){pending.value="Waiting for verified update installation";return}
         val now=android.os.SystemClock.elapsedRealtime()
         if(!foreground&&lastAttempt!=0L&&now-lastAttempt<15_000)return
         lastAttempt=now
+        val mode=CellularAvailability.refresh(c)
+        val existing=SystemRouting(c)
+        val startPath=cellularStartPath(mode,existing.pending)
+        if(startPath==CellularStartPath.PASSIVE){
+            // No cell request, service, traffic or Shizuku requirement for passive
+            // Wi-Fi only/temporarily unavailable mode. ON remains durable.
+            pending.value=if(mode.wifiOnly)"Wi-Fi only • normal routing" else mode.explanation
+            return
+        }
         if(Build.VERSION.SDK_INT<33){pending.value="System routing unavailable";return}
-        if(!PrivilegeAudit.authorized()||!SystemRouting(c).permitted){pending.value="Waiting for Shizuku authorization";return}
+        if(!PrivilegeAudit.authorized()||!existing.permitted){pending.value="Waiting for Shizuku authorization";return}
         if(!AdaptiveLivePolicy.communicationClear(c)){pending.value="Waiting for active communication to end";return}
         val cm=c.getSystemService(ConnectivityManager::class.java)
         val caps=cm?.activeNetwork?.let{cm.getNetworkCapabilities(it)}
-        if(caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true||
+        if(startPath==CellularStartPath.DUAL&&(caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true||
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)){
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))){
             pending.value="Waiting for validated Wi-Fi without VPN";return
         }
         val token=admission.reserve(enabled.value)?:return
@@ -59,6 +69,7 @@ internal object ShieldRun{
         init(c)
         pending.value=when{
             !restored->"Restore required before another start"
+            enabled.value&&ShieldState.cellularMode.value.wifiOnly->"Wi-Fi only • normal routing"
             enabled.value->"Waiting to resume safely"
             else->""
         }
@@ -77,7 +88,7 @@ class ResumeShieldReceiver:BroadcastReceiver(){
 
 class NShieldApplication:android.app.Application(){
     override fun onCreate(){
-        super.onCreate();ShieldRun.init(this);LiveUpdater.init(this)
+        super.onCreate();ShieldRun.init(this);CellularAvailability.refresh(this);LiveUpdater.init(this)
         val handler=android.os.Handler(android.os.Looper.getMainLooper())
         // Reuse existing authorization signal; no permission request here.
         runCatching{rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(rikka.shizuku.Shizuku.OnBinderReceivedListener{
