@@ -8,6 +8,7 @@ object NativeCore {
     @JvmStatic external fun observePlanningWorker(wifi:Long,mobile:Long,now:Long,elapsed:Long,wifiRx:Long,wifiTx:Long,mobileRx:Long,mobileTx:Long)
     @JvmStatic external fun localWeights(wifi:Long,mobile:Long,now:Long,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
     @JvmStatic external fun rate(rx: Long, tx: Long, now: Long, lastRx: Long, lastTx: Long, lastMs: Long, vpn: Boolean): DoubleArray?
+    @JvmStatic external fun liveMove(uids:IntArray,down:LongArray,up:LongArray,current:IntArray,locked:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):Int
     @JvmStatic external fun distributeDirectional(uids:IntArray,down:LongArray,up:LongArray,existing:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
     @JvmStatic external fun distributeWeighted(uids:IntArray,weights:LongArray,existing:IntArray,wifiKbps:Int,cellKbps:Int):IntArray?
     @JvmStatic external fun parallelPayloads(wifiKbps:Int,mobileKbps:Int,totalBytes:Int):IntArray?

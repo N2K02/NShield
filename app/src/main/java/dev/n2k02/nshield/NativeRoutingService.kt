@@ -171,7 +171,7 @@ class NativeRoutingService:Service(){
             // AOSP dumpsys exposes the framework's aggregate per-UID preference.
             // This is diagnostic only: never assume an OEM dump format is supported.
             val mobileId=mobileBefore.toString().toIntOrNull()?:-1
-            val expected=routing.expectedPolicy()
+            var expected=routing.expectedPolicy()
             ShieldState.status.value="Checking Android routing"
             delay(1000)
             var audit=RoutingAudit.inspect(this,expected,mobileId)
@@ -195,6 +195,12 @@ class NativeRoutingService:Service(){
             var nextIdentityCheck=0L
             var nextSummary=0L
             var nextMemory=SystemClock.elapsedRealtime()+30_000
+            val liveDemand=LiveDemandMeter()
+            var statsAnchor=System.currentTimeMillis()-15*60_000L
+            var nextAllocation=SystemClock.elapsedRealtime()+60_000
+            var nextMove=0L
+            var lastStatsWall=System.currentTimeMillis()
+            var statsNetwork=wifiBefore to mobileBefore
             var pairedIntervals=0L
             var observedIntervals=0L
             var lastCpu=android.os.Process.getElapsedCpuTime()
@@ -252,6 +258,45 @@ class NativeRoutingService:Service(){
                         auditedMobile=m.network;auditedWifi=w.network
                         nextAudit=SystemClock.elapsedRealtime()+if(failedAudits>0)3000 else if(currentAudit.result==RoutingAuditResult.UNAVAILABLE)600_000 else 180_000
                     }
+                }
+                if(!both||failedChecks>0||failedAudits>0){
+                    liveDemand.reset()
+                    nextAllocation=now+60_000
+                }
+                if(both&&w!=null&&m!=null&&interactive&&now>=nextAllocation&&failedChecks==0&&failedAudits==0&&
+                    audit.result==RoutingAuditResult.CELLULAR&&ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true){
+                    nextAllocation=now+120_000
+                    val wall=System.currentTimeMillis()
+                    if(wall<lastStatsWall||wall-statsAnchor>60*60_000L||statsNetwork!=(w.network to m.network)){
+                        statsAnchor=wall-15*60_000L;liveDemand.reset();statsNetwork=w.network to m.network
+                    }
+                    lastStatsWall=wall
+                    val snapshot=withContext(Dispatchers.IO){
+                        val apps=AppCatalog.candidates(this@NativeRoutingService,excluded)
+                        val stats=UsageDemand.snapshot(this@NativeRoutingService,apps.keys,statsAnchor,wall)
+                        Triple(apps,stats,if(stats!=null)UsageDemand.recentlyForeground(this@NativeRoutingService,apps,wall)else null)
+                    }
+                    val demand=liveDemand.sample(snapshot.second,snapshot.first.keys)
+                    if(demand!=null&&snapshot.third!=null&&now>=nextMove&&valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network&&defaultWifi()){
+                        val outcome=withContext(NonCancellable+Dispatchers.IO){
+                            routing.rebalance(excluded,w.network,m.network,demand,snapshot.third!!)
+                        }
+                        if(outcome==LiveResult.UNSAFE)error("Live allocation policy verification failed; restoring original routing")
+                        if(outcome==LiveResult.APPLIED){
+                            nextMove=SystemClock.elapsedRealtime()+300_000
+                            liveDemand.reset()
+                            expected=routing.expectedPolicy()
+                            // Verify Android accepted the updated UID preference.
+                            delay(1000)
+                            var updated=RoutingAudit.inspect(this,expected,m.network.toString().toIntOrNull()?:-1)
+                            if(updated.result.unhealthy){delay(1000);updated=RoutingAudit.inspect(this,expected,m.network.toString().toIntOrNull()?:-1)}
+                            ShieldState.frameworkAudit.value=updated.result;audit=updated
+                            ShieldState.log("System route audit: "+updated.result.label+" "+updated.detail())
+                            if(updated.result!=RoutingAuditResult.CELLULAR)error("Live allocation could not be verified; restoring original routing")
+                            nextAudit=SystemClock.elapsedRealtime()+180_000
+                        }
+                    }
+                    if(snapshot.second==null)ShieldState.log("Live allocation: usage access or accounting not available; keeping existing split")
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)

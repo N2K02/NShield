@@ -3,6 +3,7 @@ mod distribution;
 mod adaptive;
 mod calibration;
 mod local_engine;
+mod live_allocation;
 use jni::{JNIEnv, objects::JClass};
 use std::ptr::null_mut;
 
@@ -144,4 +145,22 @@ mod binding_tests {
     #[cfg(not(target_os = "android"))]
     #[test]
     fn host_does_not_claim_android_binding() { assert_eq!(super::socket_binding_probe(1), -1); }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_liveMove(env:JNIEnv,_:JClass,
+    uids:jni::objects::JIntArray,down:jni::objects::JLongArray,up:jni::objects::JLongArray,
+    current:jni::objects::JIntArray,locked:jni::objects::JIntArray,wd:i32,wu:i32,md:i32,mu:i32)->i32{
+    fn ints(e:&JNIEnv,a:&jni::objects::JIntArray)->Option<Vec<i32>>{
+        let n=e.get_array_length(a).ok()?;if !(0..=10000).contains(&n){return None}
+        let mut v=vec![0;n as usize];e.get_int_array_region(a,0,&mut v).ok()?;Some(v)
+    }
+    let Some(ids)=ints(&env,&uids)else{return 0};
+    let Some(mobile)=ints(&env,&current)else{return 0};
+    let Some(protected)=ints(&env,&locked)else{return 0};
+    let n=ids.len();if env.get_array_length(&down).ok()!=Some(n as i32)||env.get_array_length(&up).ok()!=Some(n as i32){return 0}
+    let mut rx=vec![0i64;n];let mut tx=vec![0i64;n];
+    if env.get_long_array_region(&down,0,&mut rx).is_err()||env.get_long_array_region(&up,0,&mut tx).is_err(){return 0}
+    local_engine::plan(local_engine::Plan::Live(ids,rx,tx,mobile,protected,[wd.max(0)as u32,wu.max(0)as u32,md.max(0)as u32,mu.max(0)as u32]))
+        .and_then(|v|v.first().copied()).unwrap_or(0)
 }

@@ -203,6 +203,71 @@ class SystemRouting(private val context:Context) {
             "System preference saved for "+ids.size+" apps; verify actual traffic on device."
         }catch(_:Exception){"System rejected the setting. Check Restore if a journal exists."}
     }
+    /** One controlled preference change, retaining the original session
+     * journal. Persist both possible values BEFORE the write, so process
+     * death between the write and journal finalization is recoverable. */
+    internal fun rebalance(excluded:Set<String>,wifi:android.net.Network,mobile:android.net.Network,
+                           demand:LiveDemand,foreground:Set<Int>):LiveResult=synchronized(policyLock){
+        if(!pending||!permitted||!PrivilegeAudit.authorized()||!journalMatches()||!ownedAppsStillValid())return@synchronized LiveResult.UNSAFE
+        if(prefs.getBoolean("readOnly",false))return@synchronized LiveResult.UNCHANGED
+        val plan=ShieldState.routePlan.value?:return@synchronized LiveResult.UNSAFE
+        val cm=context.getSystemService(ConnectivityManager::class.java)
+        fun healthy(n:android.net.Network,transport:Int):NetworkCapabilities?=cm.getNetworkCapabilities(n)?.takeIf{
+            it.hasTransport(transport)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        val wc=healthy(wifi,NetworkCapabilities.TRANSPORT_WIFI)?:return@synchronized LiveResult.UNCHANGED
+        val mc=healthy(mobile,NetworkCapabilities.TRANSPORT_CELLULAR)?:return@synchronized LiveResult.UNCHANGED
+        if(cm.activeNetwork!=wifi)return@synchronized LiveResult.UNCHANGED
+        val byUid=AppCatalog.candidates(context,excluded)
+        if(byUid.size<2)return@synchronized LiveResult.UNCHANGED
+        val original=if(prefs.getBoolean("absent",false))null else prefs.getString("before","")
+        val fixed=UidPreference.parse(original)?:return@synchronized LiveResult.UNSAFE
+        val applied=prefs.getString("applied",null)?:return@synchronized LiveResult.UNSAFE
+        val current=UidPreference.parse(applied)?:return@synchronized LiveResult.UNSAFE
+        val owned=current-fixed
+        if(owned!=plan.ownedIdentities.keys||!current.containsAll(fixed))return@synchronized LiveResult.UNSAFE
+        // New installs/UID reuse must not inherit stale traffic evidence.
+        val known=plan.apps.map{it.pkg}.toSet()
+        if(byUid.values.toSet()!=known)return@synchronized LiveResult.UNCHANGED
+        val ids=byUid.keys.sorted()
+        val locked=(fixed+foreground+demand.busy).intersect(byUid.keys)
+        val calibrated=ParallelLinkProbe.recent(wifi,mobile)?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
+        val estimate=calibrated?.let{AdaptiveCapacity.Estimate(it[0],it[1])}
+            ?:AdaptiveCapacity.estimate(wc.linkDownstreamBandwidthKbps,mc.linkDownstreamBandwidthKbps,null,null)
+        val weights=NativeCore.localWeights(wifi.networkHandle,mobile.networkHandle,android.os.SystemClock.elapsedRealtime(),
+            estimate.wifi,wc.linkUpstreamBandwidthKbps,estimate.mobile,mc.linkUpstreamBandwidthKbps)
+            ?.takeIf{it.size==4&&it.all{v->v>0}}?:return@synchronized LiveResult.UNCHANGED
+        val move=NativeCore.liveMove(ids.toIntArray(),ids.map{demand.predicted.download[it]?:0L}.toLongArray(),
+            ids.map{demand.predicted.upload[it]?:0L}.toLongArray(),current.intersect(byUid.keys).toIntArray(),locked.toIntArray(),
+            weights[0],weights[1],weights[2],weights[3])
+        if(move==0)return@synchronized LiveResult.UNCHANGED
+        val uid=kotlin.math.abs(move);val pkg=byUid[uid]?:return@synchronized LiveResult.UNSAFE
+        if(uid in locked||uid !in 10000..19999||selectionUids(setOf(pkg))!=setOf(uid))return@synchronized LiveResult.UNSAFE
+        val nextOwned=if(move>0&&uid !in current)owned+uid else if(move<0&&uid in owned)owned-uid else return@synchronized LiveResult.UNSAFE
+        val nextSet=fixed+nextOwned
+        val count=nextSet.intersect(byUid.keys).size
+        if(count !in 1 until byUid.size)return@synchronized LiveResult.UNCHANGED
+        val next=UidPreference.encode(nextSet)
+        if(next.length>16384)return@synchronized LiveResult.UNCHANGED
+        val before=read()
+        if(!UidPreference.canRestore(before,applied)||cm.activeNetwork!=wifi||!PrivilegeAudit.authorized()||
+            healthy(wifi,NetworkCapabilities.TRANSPORT_WIFI)==null||healthy(mobile,NetworkCapabilities.TRANSPORT_CELLULAR)==null||
+            !ownedAppsStillValid()||selectionUids(setOf(pkg))!=setOf(uid))return@synchronized LiveResult.UNSAFE
+        // On failure keep both old/new journal values; restore() refuses
+        // unrelated external changes and accepts either owned policy.
+        if(!prefs.edit().putString("transitionFrom",applied).putString("applied",next).commit())return@synchronized LiveResult.UNSAFE
+        if(read()!=before||cm.activeNetwork!=wifi||!PrivilegeAudit.authorized()||selectionUids(setOf(pkg))!=setOf(uid)){
+            // If another writer changed the policy, leave the journal intact.
+            return@synchronized LiveResult.UNSAFE
+        }
+        if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next)return@synchronized LiveResult.UNSAFE
+        if(!prefs.edit().remove("transitionFrom").commit())return@synchronized LiveResult.UNSAFE
+        ShieldState.routePlan.value=RoutePlan(count,byUid.size-count,"Adaptive recent demand",true,
+            RouteAssignments.build(byUid,nextOwned,fixed.intersect(byUid.keys),demand.predicted.totals()),byUid.filterKeys{it in nextOwned})
+        ShieldState.log("Live allocation: one idle-candidate preference updated; mobile="+count+" default="+(byUid.size-count))
+        LiveResult.APPLIED
+    }
+
     fun restore():String = synchronized(policyLock) {
         if(!pending)return@synchronized "No saved NShield system policy."
         if(prefs.getBoolean("readOnly",false))return@synchronized if(clear())"Read-only routing session closed; existing preferences unchanged." else "Could not clear session journal."
@@ -212,7 +277,8 @@ class SystemRouting(private val context:Context) {
             val applied=prefs.getString("applied",null)?:return@synchronized "Invalid rollback journal."
             val current=read()
             if(current==original){return@synchronized if(clear())"Original system preference already restored." else "Original routing restored; rollback journal could not be cleared."}
-            if(!UidPreference.canRestore(current,applied))return@synchronized "System policy changed externally. Refusing to overwrite it."
+            val transition=prefs.getString("transitionFrom",null)
+            if(!UidPreference.canRestore(current,applied)&&!(transition!=null&&UidPreference.canRestore(current,transition)))return@synchronized "System policy changed externally. Refusing to overwrite it."
             if(Settings.Secure.putString(resolver,UidPreference.KEY,original)&&read()==original){
                 if(clear())"Original system preference restored." else "Original routing restored; rollback journal could not be cleared."
             }else "Restore failed; saved journal retained."

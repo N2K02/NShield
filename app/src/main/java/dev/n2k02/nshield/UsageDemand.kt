@@ -6,7 +6,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Process
 
-/** Optional user-granted historical traffic data, sampled once at Start. No live polling. */
+/** Optional user-granted historical traffic data, sampled at Start and at bounded intervals for conservative reallocation. */
 internal object UsageDemand {
     fun allowed(c:Context):Boolean=runCatching{
         val ops=c.getSystemService(AppOpsManager::class.java)
@@ -24,6 +24,32 @@ internal object UsageDemand {
             DemandForecast.combine(daily.upload,recent?.upload,eligible))
         ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.totals().values.count{it>0}+" recentActive="+(recent?.totals()?.values?.count{it>0}?:-1)+" model="+if(recent!=null)"2h+24h" else "24h fallback")
         return result.takeIf{it.totals().values.any{n->n>0}}
+    }
+    /** Fixed-anchor cumulative summary. Android may batch usage accounting;
+     * missing/reset counters cause the live allocator to skip the interval. */
+    fun snapshot(c:Context,eligible:Set<Int>,start:Long,end:Long):DirectionalDemand?{
+        if(!allowed(c)||eligible.isEmpty()||end<=start)return null
+        return query(c.getSystemService(NetworkStatsManager::class.java),eligible,start,end)
+    }
+    /** Protect packages seen resuming in the recent event window. No events
+     * means unknown foreground state: do not attempt a move. */
+    fun recentlyForeground(c:Context,packages:Map<Int,String>,now:Long):Set<Int>?{
+        if(!allowed(c))return null
+        return runCatching{
+            val manager=c.getSystemService(android.app.usage.UsageStatsManager::class.java)
+            val events=manager.queryEvents(now-10*60_000L,now)?:return null
+            val byPackage=packages.entries.associate{it.value to it.key}
+            val locked=mutableSetOf<Int>();val event=android.app.usage.UsageEvents.Event()
+            var count=0;var resumed=false
+            while(events.hasNextEvent()&&count++<20_000){
+                if(!events.getNextEvent(event))break
+                @Suppress("DEPRECATION")
+                if(event.eventType==android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND){
+                    resumed=true;byPackage[event.packageName]?.let{locked.add(it)}
+                }
+            }
+            if(events.hasNextEvent()||!resumed)null else locked.toSet()
+        }.getOrNull()
     }
     @Suppress("DEPRECATION")
     private fun query(manager:NetworkStatsManager,eligible:Set<Int>,start:Long,end:Long):DirectionalDemand?{
