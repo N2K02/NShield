@@ -1,0 +1,227 @@
+//! A bounded authenticated IPv4 packet tunnel on a single multipath QUIC
+//! connection. Separate from legacy TLS lanes; no unauthenticated downgrade.
+use crate::{embedded_relay, internet_egress};
+use noq::{Connection,Endpoint,SendStream,RecvStream};
+use std::{fs::File,io::{self,Read,Write},net::{Ipv4Addr,SocketAddr,UdpSocket},os::unix::net::UnixDatagram,
+    sync::{Arc,Mutex,atomic::{AtomicBool,AtomicI32,AtomicI64,Ordering}},thread,time::{Duration,Instant}};
+use tokio::{sync::mpsc,time::{sleep,timeout},io::AsyncReadExt};
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
+pub const ALPN:&[u8]=b"nshield-mpquic-ipv4/1";
+pub const PORT:u16=8443;
+const HELLO:&[u8;4]=b"NQP1";
+const READY:&[u8;4]=b"NQA1";
+const MTU:usize=1280;
+const QUEUE:usize=64;
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
+fn valid_packet(p:&[u8])->bool{
+    p.len()>=20&&p.len()<=MTU&&p[0]>>4==4&&usize::from(u16::from_be_bytes([p[2],p[3]]))==p.len()
+}
+fn would_block(e:&io::Error)->bool{matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)}
+async fn cancelled(stop:&AtomicBool){while !stop.load(Ordering::Acquire){sleep(Duration::from_millis(100)).await}}
+async fn send_frames(mut stream:SendStream,mut rx:mpsc::Receiver<Vec<u8>>)->Result<()>{
+    while let Some(p)=rx.recv().await{
+        if !valid_packet(&p){continue}
+        stream.write_all(&(p.len() as u16).to_be_bytes()).await?;
+        stream.write_all(&p).await?;
+    }
+    stream.finish()?;Ok(())
+}
+async fn recv_frames(mut stream:RecvStream,tx:mpsc::Sender<Vec<u8>>)->Result<()>{
+    loop{
+        let mut header=[0u8;2];stream.read_exact(&mut header).await?;
+        let len=u16::from_be_bytes(header)as usize;
+        if !(20..=MTU).contains(&len){return Err(invalid("packet length").into())}
+        let mut p=vec![0;len];stream.read_exact(&mut p).await?;
+        if !valid_packet(&p){return Err(invalid("packet framing").into())}
+        tx.send(p).await.map_err(|_|io::Error::other("packet consumer stopped"))?;
+    }
+}
+async fn relay_packets(mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>,relay_ip:Ipv4Addr)->Result<()>{
+    let mut egress=internet_egress::Egress::new(Some(relay_ip.octets()));
+    let (out,read)=UnixDatagram::pair()?;
+    out.set_nonblocking(true)?;read.set_nonblocking(true)?;
+    let mut buf=[0u8;MTU];
+    loop{
+        for _ in 0..32{
+            match incoming.try_recv(){
+                Ok(packet)=>{
+                    if let Some(reply)=embedded_relay::reply(&packet){let _=outgoing.try_send(reply);}
+                    else{egress.ingest(&packet,Instant::now());}
+                }
+                Err(mpsc::error::TryRecvError::Empty)=>break,
+                Err(mpsc::error::TryRecvError::Disconnected)=>return Ok(()),
+            }
+        }
+        egress.tick(Instant::now(),&out);
+        for _ in 0..32{
+            match read.recv(&mut buf){
+                Ok(n)=>{let _=outgoing.try_send(buf[..n].to_vec());}
+                Err(e) if would_block(&e)=>break,
+                Err(e)=>return Err(e.into()),
+            }
+        }
+        sleep(Duration::from_millis(2)).await;
+    }
+}
+fn expected_client(conn:&Connection,cert:&[u8])->bool{
+    conn.peer_identity().and_then(|p|p.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>().ok())
+        .and_then(|chain|chain.first().map(|leaf|leaf.as_ref()==cert)).unwrap_or(false)
+}
+async fn server_session(conn:Connection,cert:&[u8],relay_ip:Ipv4Addr,stop:&AtomicBool)->Result<()>{
+    if !expected_client(&conn,cert)||!conn.is_multipath_enabled(){
+        conn.close(1u32.into(),b"unauthorized");return Err(invalid("unauthorized client").into())
+    }
+    let (mut send,mut recv)=timeout(Duration::from_secs(15),conn.accept_bi()).await??;
+    let mut hello=[0u8;4];timeout(Duration::from_secs(5),recv.read_exact(&mut hello)).await??;
+    if &hello!=HELLO{return Err(invalid("tunnel protocol").into())}
+    send.write_all(READY).await?;
+    let (input_tx,input_rx)=mpsc::channel(QUEUE);
+    let (output_tx,output_rx)=mpsc::channel(QUEUE);
+    let result=tokio::select!{
+        r=recv_frames(recv,input_tx)=>r,
+        r=send_frames(send,output_rx)=>r,
+        r=relay_packets(input_rx,output_tx,relay_ip)=>r,
+        _=cancelled(stop)=>Ok(()),
+        _=conn.closed()=>Ok(()),
+    };
+    conn.close(0u32.into(),b"tunnel ended");result
+}
+/// Start the server on the already selected interface. Guard owns shutdown and
+/// joins the worker on every legacy-relay exit path.
+pub struct ServerGuard{stop:Arc<AtomicBool>,worker:Option<thread::JoinHandle<()>>}
+impl Drop for ServerGuard{
+    fn drop(&mut self){self.stop.store(true,Ordering::Release);if let Some(w)=self.worker.take(){let _=w.join();}}
+}
+pub fn start_server(host:Ipv4Addr,tls:Arc<rustls::ServerConfig>,expected:Vec<u8>)->Result<ServerGuard>{
+    let socket=UdpSocket::bind((host,PORT))?;
+    socket.set_nonblocking(true)?;
+    let cfg=nshield_quic_lab::server_config_for((*tls).clone(),ALPN)?;
+    let stop=Arc::new(AtomicBool::new(false));let signal=stop.clone();
+    let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let worker=thread::Builder::new().name("nshield-quic-relay".into()).spawn(move||{
+        runtime.block_on(async move{
+            let endpoint=match Endpoint::new(noq::EndpointConfig::default(),Some(cfg),socket,Arc::new(noq::TokioRuntime)){
+                Ok(e)=>e,Err(_)=>return,
+            };
+            loop{
+                let incoming=tokio::select!{i=endpoint.accept()=>i,_=cancelled(&signal)=>None};
+                let Some(incoming)=incoming else{break};
+                let connected=tokio::select!{r=timeout(Duration::from_secs(10),incoming)=>r.ok().and_then(|r|r.ok()),_=cancelled(&signal)=>None};
+                if let Some(conn)=connected{
+                    let _=tokio::select!{r=server_session(conn,&expected,host,&signal)=>r,_=cancelled(&signal)=>Ok(())};
+                }
+                if signal.load(Ordering::Acquire){break}
+            }
+            endpoint.close(0u32.into(),b"relay stopped");
+        });
+    })?;
+    Ok(ServerGuard{stop,worker:Some(worker)})
+}
+struct ClientControl{stop:AtomicBool,status:AtomicI32,tun:Mutex<Option<File>>}
+static NEXT:AtomicI64=AtomicI64::new(1);
+static CLIENT:Mutex<Option<(i64,Arc<ClientControl>)>>=Mutex::new(None);
+pub fn reserve()->i64{
+    let Ok(mut g)=CLIENT.lock()else{return 0};if g.is_some(){return 0}
+    let id=NEXT.fetch_add(1,Ordering::Relaxed);
+    *g=Some((id,Arc::new(ClientControl{stop:AtomicBool::new(false),status:AtomicI32::new(0),tun:Mutex::new(None)})));id
+}
+fn get(id:i64)->Option<Arc<ClientControl>>{CLIENT.lock().ok()?.as_ref().filter(|(i,_)|*i==id).map(|(_,c)|c.clone())}
+pub fn stop(id:i64){if let Some(c)=get(id){c.stop.store(true,Ordering::Release)}}
+pub fn status(id:i64)->i32{get(id).map_or(-1,|c|c.status.load(Ordering::Acquire))}
+pub fn release(id:i64){if let Ok(mut g)=CLIENT.lock(){if g.as_ref().is_some_and(|(i,_)|*i==id){*g=None}}}
+pub fn attach(id:i64,tun:File)->bool{
+    let Some(c)=get(id)else{return false};
+    if c.stop.load(Ordering::Acquire)||c.status.load(Ordering::Acquire)!=1{return false}
+    let Ok(mut g)=c.tun.lock()else{return false};
+    if g.is_some(){return false}
+    *g=Some(tun);true
+}
+async fn client_packets(mut tun:File,mut incoming:mpsc::Receiver<Vec<u8>>,outgoing:mpsc::Sender<Vec<u8>>)->Result<()>{
+    let mut buf=[0u8;65536];let mut pending=None;
+    loop{
+        // Do not discard unsent packets simply because the QUIC window is
+        // full. Back-pressure the TUN instead. A bounded queue limits memory.
+        if let Some(p)=pending.take(){
+            match outgoing.try_send(p){
+                Ok(())=>{},
+                Err(mpsc::error::TrySendError::Full(p))=>pending=Some(p),
+                Err(mpsc::error::TrySendError::Closed(_))=>return Ok(()),
+            }
+        }
+        if pending.is_none(){
+            for _ in 0..32{
+                match tun.read(&mut buf){
+                    Ok(0)=>return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"TUN closed").into()),
+                    Ok(n) if valid_packet(&buf[..n])=>match outgoing.try_send(buf[..n].to_vec()){
+                        Ok(())=>{},
+                        Err(mpsc::error::TrySendError::Full(p))=>{pending=Some(p);break},
+                        Err(mpsc::error::TrySendError::Closed(_))=>return Ok(()),
+                    },
+                    Ok(_)=>{},
+                    Err(e) if would_block(&e)=>break,
+                    Err(e)=>return Err(e.into()),
+                }
+            }
+        }
+        for _ in 0..32{
+            match incoming.try_recv(){
+                Ok(p)=>match tun.write(&p){Ok(n) if n==p.len()=>{},Ok(_)=>return Err(invalid("partial TUN write").into()),Err(e) if would_block(&e)=>{},Err(e)=>return Err(e.into())},
+                Err(mpsc::error::TryRecvError::Empty)=>break,
+                Err(mpsc::error::TryRecvError::Disconnected)=>return Ok(()),
+            }
+        }
+        sleep(Duration::from_millis(2)).await;
+    }
+}
+pub fn run_client(id:i64,sockets:[UdpSocket;2],remote:SocketAddr,host:String,tls:rustls::ClientConfig)->Result<()>{
+    let c=get(id).ok_or_else(||invalid("client reservation"))?;
+    let second=sockets[1].local_addr()?.ip();
+    let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(async move{
+        let cfg=nshield_quic_lab::client_config_for(tls,ALPN)?;
+        let endpoint=nshield_quic_lab::dual_socket::endpoint(sockets)?;
+        endpoint.set_default_client_config(cfg);
+        let result=tokio::select!{
+            result=async{
+                let conn=timeout(Duration::from_secs(8),endpoint.connect(remote,&host)?).await??;
+                timeout(Duration::from_secs(5),conn.handshake_confirmed()).await??;
+                let _path=nshield_quic_lab::add_path(&conn,remote,second).await?;
+                let (mut send,mut recv)=conn.open_bi().await?;
+                send.write_all(HELLO).await?;
+                let mut ready=[0u8;4];timeout(Duration::from_secs(5),recv.read_exact(&mut ready)).await??;
+                if &ready!=READY{return Err(invalid("relay capability").into())}
+                c.status.store(1,Ordering::Release);
+                let tun=timeout(Duration::from_secs(15),async{
+                    loop{
+                        if let Some(tun)=c.tun.lock().map_err(|_|invalid("TUN state"))?.take(){return Ok::<File,io::Error>(tun)}
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                }).await??;
+                c.status.store(2,Ordering::Release);
+                let (input_tx,input_rx)=mpsc::channel(QUEUE);
+                let (output_tx,output_rx)=mpsc::channel(QUEUE);
+                let r=tokio::select!{
+                    r=recv_frames(recv,input_tx)=>r,
+                    r=send_frames(send,output_rx)=>r,
+                    r=client_packets(tun,input_rx,output_tx)=>r,
+                    _=conn.closed()=>Err(io::Error::other("QUIC tunnel ended").into()),
+                };
+                conn.close(0u32.into(),b"client ended");r
+            }=>result,
+            _=cancelled(&c.stop)=>Ok(()),
+        };
+        endpoint.close(0u32.into(),b"client stopped");result
+    })
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn rejects_invalid_framing(){
+        let mut p=vec![0;20];p[0]=0x45;p[3]=20;assert!(valid_packet(&p));
+        p[3]=19;assert!(!valid_packet(&p));p[3]=20;p[0]=0x65;assert!(!valid_packet(&p));
+    }
+    #[test]fn client_reservation_lifecycle(){
+        let id=reserve();assert!(id>0);assert_eq!(reserve(),0);assert_eq!(status(id),0);
+        assert!(!attach(id,File::open("/dev/null").unwrap()));stop(id);release(id);assert_eq!(status(id),-1);
+    }
+}

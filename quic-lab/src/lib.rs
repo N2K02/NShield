@@ -18,13 +18,15 @@ pub fn transport()->Arc<TransportConfig>{
         .send_window(8*1024*1024);
     Arc::new(transport)
 }
-pub fn client_config(mut tls:rustls::ClientConfig)->Result<ClientConfig>{
-    tls.alpn_protocols=vec![ALPN.to_vec()];tls.enable_early_data=false;
+pub fn client_config(tls:rustls::ClientConfig)->Result<ClientConfig>{client_config_for(tls,ALPN)}
+pub fn client_config_for(mut tls:rustls::ClientConfig,alpn:&[u8])->Result<ClientConfig>{
+    tls.alpn_protocols=vec![alpn.to_vec()];tls.enable_early_data=false;
     let mut client=ClientConfig::new(Arc::new(noq::crypto::rustls::QuicClientConfig::try_from(tls)?));
     client.transport_config(transport());Ok(client)
 }
-pub fn server_config(mut tls:rustls::ServerConfig)->Result<ServerConfig>{
-    tls.alpn_protocols=vec![ALPN.to_vec()];tls.max_early_data_size=0;
+pub fn server_config(tls:rustls::ServerConfig)->Result<ServerConfig>{server_config_for(tls,ALPN)}
+pub fn server_config_for(mut tls:rustls::ServerConfig,alpn:&[u8])->Result<ServerConfig>{
+    tls.alpn_protocols=vec![alpn.to_vec()];tls.max_early_data_size=0;
     let mut server=ServerConfig::with_crypto(Arc::new(noq::crypto::rustls::QuicServerConfig::try_from(tls)?));
     server.transport_config(transport());Ok(server)
 }

@@ -44,7 +44,7 @@ fn udp_checksum(src:&[u8],dst:&[u8],udp:&[u8])->u16{
     pseudo.extend_from_slice(&[0,17]);pseudo.extend_from_slice(&(udp.len()as u16).to_be_bytes());
     pseudo.extend_from_slice(udp);checksum(&pseudo)
 }
-fn reply(p:&[u8])->Option<Vec<u8>>{
+pub(crate) fn reply(p:&[u8])->Option<Vec<u8>>{
     if p.len()<28||p.len()>1280||p[0]!=0x45||usize::from(u16::from_be_bytes([p[2],p[3]]))!=p.len()
         ||p[12..16]!=CLIENT||p[16..20]!=SERVER||u16::from_be_bytes([p[6],p[7]])&0x3fff!=0
         ||checksum(&p[..20])!=0{return None}
@@ -179,6 +179,8 @@ pub(crate) fn run(id:i64,dir:&Path,host:&str)->io::Result<()>{
     Arc::get_mut(&mut cfg).ok_or_else(||invalid("TLS config ownership"))?.alpn_protocols=vec![internet_egress::ALPN.to_vec()];
     let wifi=TcpListener::bind((host,WIFI))?;let mobile=TcpListener::bind((host,MOBILE))?;
     wifi.set_nonblocking(true)?;mobile.set_nonblocking(true)?;
+    // Legacy TLS stays available if UDP is blocked; the QUIC server has its own lifecycle guard.
+    let _quic=crate::quic_transport::start_server(host,cfg.clone(),client.clone()).ok();
     c.status.store(1,Ordering::Release);
     let mut first=None;let mut second=None;let mut since=Instant::now();
     while !stopped(&c){

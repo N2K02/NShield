@@ -206,3 +206,6 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_embeddedRelayStatus(_:J
 
 #[cfg(any(target_os="android",target_os="linux"))]
 mod internet_egress;
+
+#[cfg(any(target_os="android",target_os="linux"))]
+mod quic_transport;
