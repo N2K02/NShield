@@ -21,7 +21,7 @@ class NetworkGrantService : Binder() {
         val caller=Binder.getCallingUid()
         check(caller in 10000..19999)
         // Resolve the actual binder caller, never trust an app-provided package name.
-        val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),4096)
+        val packages=boundedCommand(listOf("/system/bin/pm","list","packages","--uid",caller.toString()),4096).output
         check(packages?.lineSequence()?.map{it.trim()}?.filter{it.startsWith("package:")}?.toSet()==setOf("package:dev.n2k02.nshield"))
         if(code==AUDIT){
             val start=data.dataPosition()
@@ -31,10 +31,10 @@ class NetworkGrantService : Binder() {
             data.setDataPosition(start)
             val expected=data.createIntArray()?.takeIf{it.all{n->n>=0}}?.toSet()?:emptySet()
             val mobileId=data.readInt()
-            val dump=boundedCommand(listOf("/system/bin/dumpsys","-t","5","connectivity","--short"),262144,true)
-            val result=dump?.let{RoutingAuditParser.parse(it,expected,mobileId)}?:RoutingAuditResult.UNAVAILABLE
-            val detail=when{dump==null->"framework dump failed or incomplete";dump.contains("Permission Denial",true)->"framework DUMP permission denied";!dump.contains("Current network preferences:")->"preferences section absent";!dump.contains("Current Networks:")->"incomplete preference section";!dump.contains("Mobile data preferred UIDs:")->"UID preference section absent";result==RoutingAuditResult.UNAVAILABLE->"unrecognized route format";else->"framework preference section parsed"}
-            reply?.writeNoException();reply?.writeInt(result.ordinal);reply?.writeString(detail);return true
+            val capture=boundedCommand(listOf("/system/bin/dumpsys","-t","5","connectivity","--short"),262144,true)
+            val evidence=capture.output?.let{RoutingAuditParser.inspect(it,expected,mobileId)}
+                ?:RoutingAuditEvidence.unavailable(capture.failure?:AuditReason.DUMP_READ_FAILED,expected.size)
+            reply?.writeNoException();reply?.writeInt(evidence.result.ordinal);reply?.writeString(evidence.detail());return true
         }
         val process=ProcessBuilder("/system/bin/pm","grant","--user","0",
             "dev.n2k02.nshield","android.permission.WRITE_SECURE_SETTINGS").redirectErrorStream(true).start()
@@ -44,13 +44,17 @@ class NetworkGrantService : Binder() {
         val ok=try{process.waitFor(5,TimeUnit.SECONDS)&&process.exitValue()==0}finally{process.destroyForcibly();drain.interrupt()}
         reply?.writeNoException();reply?.writeInt(if(ok)1 else 0);return true
     }
-    private fun boundedCommand(command:List<String>,limit:Int,preferencePrefix:Boolean=false):String?=runCatching{
-        val p=ProcessBuilder(command).redirectErrorStream(true).start()
-        p.outputStream.close()
+    private data class Capture(val output:String?=null,val failure:AuditReason?=null)
+
+    private fun boundedCommand(command:List<String>,limit:Int,preferencePrefix:Boolean=false):Capture {
+        val p=try{ProcessBuilder(command).redirectErrorStream(true).start()}
+            catch(_:SecurityException){return Capture(failure=AuditReason.DUMP_DENIED)}
+            catch(_:Exception){return Capture(failure=AuditReason.DUMP_START_FAILED)}
         val output=ByteArrayOutputStream(minOf(limit,4096))
         val truncated=java.util.concurrent.atomic.AtomicBoolean(false)
+        val readFailed=java.util.concurrent.atomic.AtomicBoolean(false)
         val reader=Thread{
-            runCatching{p.inputStream.use{input->
+            try{p.inputStream.use{input->
                 val buffer=ByteArray(4096)
                 while(true){
                     val n=input.read(buffer);if(n<0)break
@@ -58,19 +62,29 @@ class NetworkGrantService : Binder() {
                     if(keep>0)output.write(buffer,0,keep)
                     if(keep<n)truncated.set(true)
                 }
-            }}
-        }.apply{isDaemon=true;start()}
+            }}catch(_:Exception){readFailed.set(true)}
+        }.apply{isDaemon=true}
         try{
-            if(!p.waitFor(if(preferencePrefix)7 else 4,TimeUnit.SECONDS)||p.exitValue()!=0)return@runCatching null
+            p.outputStream.close()
+            reader.start()
+            if(!p.waitFor(if(preferencePrefix)7 else 4,TimeUnit.SECONDS))return Capture(failure=AuditReason.DUMP_TIMEOUT)
             reader.join(500)
-            if(reader.isAlive)null else {
-                val captured=output.toString("UTF-8")
-                // Only accept a truncated dump when the complete preference section precedes the boundary.
-                if(truncated.get()&&(!preferencePrefix||!captured.contains("Current network preferences:")||!captured.contains("\nCurrent Networks:")))null else captured
+            if(reader.isAlive||readFailed.get())return Capture(failure=AuditReason.DUMP_READ_FAILED)
+            val captured=output.toString("UTF-8")
+            if(p.exitValue()!=0){
+                val denied=captured.lineSequence().any{it.trim().startsWith("Permission Denial",true)||it.trim().startsWith("SecurityException",true)}
+                return Capture(failure=if(denied)AuditReason.DUMP_DENIED else AuditReason.DUMP_EXIT_FAILED)
             }
-        }finally{p.destroyForcibly();reader.interrupt()}
-    }.getOrNull()
+            // A complete prefix is sufficient, but neither a timed-out or failed
+            // process nor a missing section is interpreted as success.
+            if(truncated.get()&&(!preferencePrefix||!RoutingAuditParser.hasCompleteSection(captured)))
+                return Capture(failure=AuditReason.DUMP_TRUNCATED)
+            return Capture(output=captured)
+        }catch(_:Exception){return Capture(failure=AuditReason.DUMP_READ_FAILED)}
+        finally{p.destroyForcibly();reader.interrupt()}
+    }
     companion object {
+        const val PROTOCOL_VERSION=4
         const val DESCRIPTOR="dev.n2k02.nshield.NetworkGrantService"
         const val GRANT=FIRST_CALL_TRANSACTION+1
         const val AUDIT=FIRST_CALL_TRANSACTION+2

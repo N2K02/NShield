@@ -27,3 +27,23 @@ internal object SamplingPolicy{
     fun probeMs(interactive:Boolean,failed:Boolean)=if(failed)3000L else if(interactive)60_000L else 120_000L
     fun memoryMs(interactive:Boolean)=if(interactive)120_000L else 300_000L
 }
+
+/** Aggregate only validated paired sample intervals, never interpolate gaps.
+ * Counters are device-wide, not a measure of app policy or bonded throughput. */
+internal data class TrafficAuditTotals(
+    val durationMs:Long=0,
+    val wifiRx:Long=0,val wifiTx:Long=0,val mobileRx:Long=0,val mobileTx:Long=0
+)
+internal class TrafficAuditWindow {
+    private var totals=TrafficAuditTotals()
+    private fun add(a:Long,b:Long)=a+b.coerceIn(0,Long.MAX_VALUE-a)
+    fun record(paired:PairedTraffic?) {
+        if(paired==null||paired.elapsedMs !in 500..5000||
+            paired.wifi.rx<0||paired.wifi.tx<0||paired.mobile.rx<0||paired.mobile.tx<0)return
+        totals=TrafficAuditTotals(
+            add(totals.durationMs,paired.elapsedMs),
+            add(totals.wifiRx,paired.wifi.rx),add(totals.wifiTx,paired.wifi.tx),
+            add(totals.mobileRx,paired.mobile.rx),add(totals.mobileTx,paired.mobile.tx))
+    }
+    fun take():TrafficAuditTotals=totals.also{totals=TrafficAuditTotals()}
+}

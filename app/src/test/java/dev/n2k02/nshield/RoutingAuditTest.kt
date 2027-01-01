@@ -23,4 +23,39 @@ class RoutingAuditTest{
         assertEquals(RoutingAuditResult.NOT_APPLIED,RoutingAuditParser.parse(dump("152","{10001}"),ids,152))
         assertEquals(RoutingAuditResult.UNAVAILABLE,RoutingAuditParser.parse("unrecognized OEM output",ids,152))
     }
+    @Test fun exactDiagnosticReasonsAndCounts(){
+        val ids=setOf(10001,10002)
+        fun reason(text:String)=RoutingAuditParser.inspect(text,ids,152).reason
+        assertEquals(AuditReason.HEADER_MISSING,reason("other diagnostic text"))
+        assertEquals(AuditReason.DUMP_DENIED,reason("Permission Denial: synthetic fixture"))
+        assertEquals(AuditReason.SECTION_INCOMPLETE,reason(dump("152").substringBefore("Current Networks:")))
+        assertEquals(AuditReason.UID_LIST_MISSING,reason(dump("152").replace("Mobile data preferred UIDs:", "Other UIDs:")))
+        assertEquals(AuditReason.UID_LIST_INVALID,reason(dump("152","{10001, oops}")))
+        assertEquals(AuditReason.UID_SET_MISMATCH,reason(dump("152","{10001}")))
+        assertEquals(AuditReason.ROUTE_LIST_MISSING,reason(dump("152").replace("order: 30","order: 300")))
+        assertEquals(AuditReason.ROUTE_FORMAT_INVALID,reason(dump("152").replace("Satisfier:","Unknown:")))
+        assertEquals(AuditReason.ROUTE_NO_SERVICE,reason(dump("null")))
+        assertEquals(AuditReason.ROUTE_FALLBACK,reason(dump("150")))
+        val result=RoutingAuditParser.inspect(dump("152"),ids,152)
+        assertEquals(RoutingAuditEvidence(RoutingAuditResult.CELLULAR,AuditReason.VERIFIED,2,2,1),result)
+        assertEquals(result,RoutingAuditEvidence.fromWire(result.result,result.detail()))
+    }
+    @Test fun wrappedUidListAndIndentedBoundary(){
+        val text=dump("152","{10001,\n 10002}").replace("Current Networks:","  Current Networks: ").replace("\n","\r\n")
+        assertTrue(RoutingAuditParser.hasCompleteSection(text))
+        assertEquals(RoutingAuditResult.CELLULAR,RoutingAuditParser.parse(text,setOf(10001,10002),152))
+    }
+    @Test fun refusesMissingAmbiguousOrUntrustedEvidence(){
+        val ids=setOf(10001,10002)
+        assertFalse(RoutingAuditParser.hasCompleteSection("prefix Current network preferences:\nCurrent Networks:"))
+        assertEquals(AuditReason.SECTION_INCOMPLETE,RoutingAuditParser.inspect(dump("152").replace(" Default requests:", " Current network preferences:\n Default requests:"),ids,152).reason)
+        assertEquals(AuditReason.UID_LIST_INVALID,RoutingAuditParser.inspect(dump("152").replace(" Default requests:"," Mobile data preferred UIDs: {10001,10002}\n Default requests:"),ids,152).reason)
+        assertEquals(AuditReason.ROUTE_FORMAT_INVALID,RoutingAuditParser.inspect(dump("152").replace("Request:","Unrelated:"),ids,152).reason)
+        assertEquals(AuditReason.DUMP_TRUNCATED,RoutingAuditParser.inspect("x".repeat(262145),ids,152).reason)
+        assertEquals(AuditReason.LEGACY_DETAIL,RoutingAuditEvidence.fromWire(RoutingAuditResult.UNAVAILABLE,"private arbitrary string").reason)
+        assertFalse(RoutingAuditEvidence.fromWire(RoutingAuditResult.UNAVAILABLE,"private arbitrary string").detail().contains("private"))
+        assertEquals(AuditReason.LEGACY_DETAIL,RoutingAuditEvidence.fromWire(RoutingAuditResult.UNAVAILABLE,"reason=VERIFIED expected=99999 actual=2 routes=1").reason)
+        assertEquals(RoutingAuditResult.UNAVAILABLE,RoutingAuditEvidence.fromWire(RoutingAuditResult.CELLULAR,"reason=ROUTE_FALLBACK expected=2 actual=2 routes=1").result)
+        assertEquals(RoutingAuditResult.UNAVAILABLE,RoutingAuditEvidence.fromWire(RoutingAuditResult.CELLULAR,"framework preference section parsed").result)
+    }
 }
