@@ -6,7 +6,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Process
 
-/** Optional user-granted historical traffic data, sampled once at Start. */
+/** Optional user-granted historical traffic data, sampled once at Start. No live polling. */
 internal object UsageDemand {
     fun allowed(c:Context):Boolean=runCatching{
         val ops=c.getSystemService(AppOpsManager::class.java)
@@ -17,7 +17,15 @@ internal object UsageDemand {
     fun read(c:Context,eligible:Set<Int>):Map<Int,Long>?{
         if(!allowed(c)||eligible.isEmpty())return null
         val manager=c.getSystemService(NetworkStatsManager::class.java)
-        val end=System.currentTimeMillis();val start=end-24*60*60*1000L
+        val end=System.currentTimeMillis()
+        val daily=query(manager,eligible,end-24*60*60*1000L,end)?:return null
+        val recent=query(manager,eligible,end-2*60*60*1000L,end)
+        val result=DemandForecast.combine(daily,recent,eligible)
+        ShieldState.log("Demand forecast: eligible="+eligible.size+" dailyActive="+daily.values.count{it>0}+" recentActive="+(recent?.values?.count{it>0}?:-1)+" model="+if(recent!=null)"2h+24h" else "24h fallback")
+        return result.takeIf{it.values.any{n->n>0}}
+    }
+    @Suppress("DEPRECATION")
+    private fun query(manager:NetworkStatsManager,eligible:Set<Int>,start:Long,end:Long):Map<Int,Long>?{
         val totals=mutableMapOf<Int,Long>()
         return runCatching{
             for(type in listOf(ConnectivityManager.TYPE_WIFI,ConnectivityManager.TYPE_MOBILE)){
@@ -36,7 +44,7 @@ internal object UsageDemand {
                     if(stats.hasNextBucket())return null
                 }finally{stats.close()}
             }
-            totals.takeIf{it.values.any{n->n>0}}
+            totals
         }.getOrNull()
     }
 }

@@ -214,6 +214,8 @@ class NativeRoutingService:Service(){
                 if(previous.label!=current.label)ShieldState.log("System link activity: "+current.label)
                 if(SystemClock.elapsedRealtime()>=nextSummary){
                     ShieldState.log("System traffic: wifi rx="+(wt?.rxBytes?:-1)+" tx="+(wt?.txBytes?:-1)+" mobile rx="+(mt?.rxBytes?:-1)+" tx="+(mt?.txBytes?:-1)+" bytes; "+current.label)
+                    val plan=ShieldState.routePlan.value
+                    if(plan!=null)ShieldState.log("System allocation: mobile="+plan.mobile+" default="+plan.defaultRoute+" eligible="+plan.apps.size+" demandPermille="+(DemandForecast.mobileSharePermille(plan.apps)?:-1)+" method="+plan.method)
                     val totals=trafficWindow.take()
                     ShieldState.log("System evidence: paired="+pairedIntervals+"/"+observedIntervals+" intervals; observedMs="+totals.durationMs+" screenOn="+interactive+" audit="+audit.result.name+" "+audit.detail())
                     ShieldState.log("System paired traffic: observedMs="+totals.durationMs+" wifi rx="+totals.wifiRx+" tx="+totals.wifiTx+" mobile rx="+totals.mobileRx+" tx="+totals.mobileTx+" bytes")
