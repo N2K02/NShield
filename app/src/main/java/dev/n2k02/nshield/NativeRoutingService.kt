@@ -200,6 +200,7 @@ class NativeRoutingService:Service(){
             var nextAllocation=SystemClock.elapsedRealtime()+60_000
             var nextMove=0L
             var lastStatsWall=System.currentTimeMillis()
+            var lastStatsElapsed=SystemClock.elapsedRealtime()
             var statsNetwork=wifiBefore to mobileBefore
             var pairedIntervals=0L
             var observedIntervals=0L
@@ -267,19 +268,19 @@ class NativeRoutingService:Service(){
                     audit.result==RoutingAuditResult.CELLULAR&&ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true){
                     nextAllocation=now+120_000
                     val wall=System.currentTimeMillis()
-                    if(wall<lastStatsWall||wall-statsAnchor>60*60_000L||statsNetwork!=(w.network to m.network)){
+                    if(wall<lastStatsWall||wall-statsAnchor>60*60_000L||now-lastStatsElapsed>180_000L||statsNetwork!=(w.network to m.network)){
                         statsAnchor=wall-15*60_000L;liveDemand.reset();statsNetwork=w.network to m.network
                     }
-                    lastStatsWall=wall
+                    lastStatsWall=wall;lastStatsElapsed=now
                     val snapshot=withContext(Dispatchers.IO){
                         val apps=AppCatalog.candidates(this@NativeRoutingService,excluded)
                         val stats=UsageDemand.snapshot(this@NativeRoutingService,apps.keys,statsAnchor,wall)
                         Triple(apps,stats,if(stats!=null)UsageDemand.recentlyForeground(this@NativeRoutingService,apps,wall)else null)
                     }
-                    val demand=liveDemand.sample(snapshot.second,snapshot.first.keys)
+                    val demand=liveDemand.sample(snapshot.second,snapshot.first)
                     if(demand!=null&&snapshot.third!=null&&now>=nextMove&&valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network&&defaultWifi()){
                         val outcome=withContext(NonCancellable+Dispatchers.IO){
-                            routing.rebalance(excluded,w.network,m.network,demand,snapshot.third!!)
+                            routing.rebalance(excluded,w.network,m.network,demand,snapshot.third!!,snapshot.first)
                         }
                         if(outcome==LiveResult.UNSAFE)error("Live allocation policy verification failed; restoring original routing")
                         if(outcome==LiveResult.APPLIED){
@@ -296,7 +297,7 @@ class NativeRoutingService:Service(){
                             nextAudit=SystemClock.elapsedRealtime()+180_000
                         }
                     }
-                    if(snapshot.second==null)ShieldState.log("Live allocation: usage access or accounting not available; keeping existing split")
+                    if(snapshot.second==null)ShieldState.log("Live allocation: no fresh usage evidence; keeping existing split")
                 }
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
                 val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)

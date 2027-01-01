@@ -7,7 +7,12 @@ internal data class LiveDemand(val predicted:DirectionalDemand,val busy:Set<Int>
 internal class LiveDemandMeter{
     private var last:DirectionalDemand?=null
     private var previous:DirectionalDemand?=null
-    fun reset(){last=null;previous=null}
+    private var identities:Map<Int,String>?=null
+    fun reset(){last=null;previous=null;identities=null}
+    fun sample(snapshot:DirectionalDemand?,apps:Map<Int,String>):LiveDemand?{
+        if(identities!=apps){reset();identities=apps.toMap()}
+        return sample(snapshot,apps.keys)
+    }
     fun sample(snapshot:DirectionalDemand?,ids:Set<Int>):LiveDemand?{
         if(snapshot==null||ids.isEmpty()){reset();return null}
         val old=last;last=snapshot

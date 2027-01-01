@@ -21,4 +21,12 @@ class LiveDemandMeterTest{
         assertNull(meter.sample(null,ids))
         assertNull(meter.sample(sample(50,50),ids))
     }
+    @Test fun changedAppIdentityDiscardsAccumulatedDemand(){
+        val meter=LiveDemandMeter()
+        val old=mapOf(10001 to "app.one",10002 to "app.two")
+        val replacement=mapOf(10001 to "app.new",10002 to "app.two")
+        assertNull(meter.sample(sample(10,10),old))
+        assertNull(meter.sample(sample(100,10),old))
+        assertNull(meter.sample(sample(100,200),replacement))
+    }
 }

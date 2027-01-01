@@ -36,6 +36,7 @@ object UidPreference {
         return encode(before+add)
     }
     fun canRestore(current:String?,applied:String):Boolean = current==applied || (current!=null&&parse(current)?.let{it==parse(applied)}==true)
+    fun canRestoreTransition(current:String?,applied:String,previous:String?):Boolean=canRestore(current,applied)||(previous!=null&&canRestore(current,previous))
 }
 
 object PrivilegeAudit {
@@ -207,7 +208,7 @@ class SystemRouting(private val context:Context) {
      * journal. Persist both possible values BEFORE the write, so process
      * death between the write and journal finalization is recoverable. */
     internal fun rebalance(excluded:Set<String>,wifi:android.net.Network,mobile:android.net.Network,
-                           demand:LiveDemand,foreground:Set<Int>):LiveResult=synchronized(policyLock){
+                           demand:LiveDemand,foreground:Set<Int>,sampledApps:Map<Int,String>):LiveResult=synchronized(policyLock){
         if(!pending||!permitted||!PrivilegeAudit.authorized()||!journalMatches()||!ownedAppsStillValid())return@synchronized LiveResult.UNSAFE
         if(prefs.getBoolean("readOnly",false))return@synchronized LiveResult.UNCHANGED
         val plan=ShieldState.routePlan.value?:return@synchronized LiveResult.UNSAFE
@@ -219,7 +220,7 @@ class SystemRouting(private val context:Context) {
         val mc=healthy(mobile,NetworkCapabilities.TRANSPORT_CELLULAR)?:return@synchronized LiveResult.UNCHANGED
         if(cm.activeNetwork!=wifi)return@synchronized LiveResult.UNCHANGED
         val byUid=AppCatalog.candidates(context,excluded)
-        if(byUid.size<2)return@synchronized LiveResult.UNCHANGED
+        if(byUid.size<2||byUid!=sampledApps)return@synchronized LiveResult.UNCHANGED
         val original=if(prefs.getBoolean("absent",false))null else prefs.getString("before","")
         val fixed=UidPreference.parse(original)?:return@synchronized LiveResult.UNSAFE
         val applied=prefs.getString("applied",null)?:return@synchronized LiveResult.UNSAFE
@@ -278,7 +279,7 @@ class SystemRouting(private val context:Context) {
             val current=read()
             if(current==original){return@synchronized if(clear())"Original system preference already restored." else "Original routing restored; rollback journal could not be cleared."}
             val transition=prefs.getString("transitionFrom",null)
-            if(!UidPreference.canRestore(current,applied)&&!(transition!=null&&UidPreference.canRestore(current,transition)))return@synchronized "System policy changed externally. Refusing to overwrite it."
+            if(!UidPreference.canRestoreTransition(current,applied,transition))return@synchronized "System policy changed externally. Refusing to overwrite it."
             if(Settings.Secure.putString(resolver,UidPreference.KEY,original)&&read()==original){
                 if(clear())"Original system preference restored." else "Original routing restored; rollback journal could not be cleared."
             }else "Restore failed; saved journal retained."

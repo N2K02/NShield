@@ -73,7 +73,7 @@ internal fun ShizukuSettingsPage(state:PrivilegeState?,busy:Boolean,onRefresh:()
                     OutlinedButton(enabled=!busy,onClick={
                         runCatching{context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))}
                     },modifier=Modifier.fillMaxWidth()){Text("Grant optional Usage Access")}
-                    Text("Allows historical app traffic estimates for smarter automatic distribution. Not required.",style=MaterialTheme.typography.bodySmall)
+                    Text("Allows demand-aware allocation and automatic adjustments while NShield runs. Without it, the original safe allocation remains active. Optional.",style=MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(enabled=!busy,onClick=onRefresh,modifier=Modifier.fillMaxWidth()){Text("Refresh connection status")}
                 Text("Android system routing • No VPN",style=MaterialTheme.typography.bodySmall)
