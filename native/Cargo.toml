@@ -8,6 +8,11 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 n2k02-network-core = { path = "../networkcore" }
 jni = "=0.21.1"
+rcgen = "=0.13.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+base64 = "0.22"
+serde_json = "1"
+time = "0.3"
 
 
 [profile.release]

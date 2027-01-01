@@ -173,3 +173,33 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_runBonding(
         Err(_) => -4,
     }
 }
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod relay_identity;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod embedded_relay;
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_reserveEmbeddedRelay(_: JNIEnv, _: JClass)->i64 {
+    #[cfg(any(target_os="android",target_os="linux"))]
+    { embedded_relay::reserve() }
+    #[cfg(not(any(target_os="android",target_os="linux")))]
+    { 0 }
+}
+#[cfg(any(target_os="android",target_os="linux"))]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_runEmbeddedRelay(mut env:JNIEnv,_:JClass,id:i64,dir:jni::objects::JString,host:jni::objects::JString)->i32{
+    let result=(||{
+        let dir:String=env.get_string(&dir).ok()?.into();
+        let host:String=env.get_string(&host).ok()?.into();
+        Some(embedded_relay::run(id,std::path::Path::new(&dir),&host).is_ok())
+    })();
+    embedded_relay::release(id);
+    if result==Some(true){0}else{-1}
+}
+#[cfg(any(target_os="android",target_os="linux"))]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopEmbeddedRelay(_:JNIEnv,_:JClass,id:i64){embedded_relay::stop(id)}
+#[cfg(any(target_os="android",target_os="linux"))]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_embeddedRelayStatus(_:JNIEnv,_:JClass,id:i64)->i32{embedded_relay::status(id)}

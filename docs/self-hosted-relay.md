@@ -55,3 +55,5 @@ for one device; do not copy it to multiple devices. No provider fee is required
 for software, but host internet, electricity and infrastructure may have costs.
 
 Run relay tests with cargo test --manifest-path relay/Cargo.toml.
+
+For a second Android device, use the [embedded Rust relay](embedded-relay.md) instead of the Linux setup. The Android endpoint is a restricted private test server, not a Linux TUN/NAT exit.

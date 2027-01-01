@@ -4,6 +4,10 @@ object NativeCore {
     /** 0: socket binding accepted; positive: errno; negative: unsupported/invalid. No traffic is sent. */
     @JvmStatic external fun probeSocketBinding(networkHandle:Long):Int
     @JvmStatic external fun runBonding(tun:Int,wifi:Int,mobile:Int,wifiWeight:Int,mobileWeight:Int):Int
+    @JvmStatic external fun reserveEmbeddedRelay():Long
+    @JvmStatic external fun runEmbeddedRelay(id:Long,dir:String,host:String):Int
+    @JvmStatic external fun stopEmbeddedRelay(id:Long)
+    @JvmStatic external fun embeddedRelayStatus(id:Long):Int
     @JvmStatic external fun startLocalServer():Boolean
     @JvmStatic external fun stopLocalServer()
     @JvmStatic external fun observeLocalServer(wifi:Long,mobile:Long,now:Long,elapsed:Long,wifiRx:Long,wifiTx:Long,mobileRx:Long,mobileTx:Long)

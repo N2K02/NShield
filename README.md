@@ -43,3 +43,6 @@ The bonding lab stores the trusted hostname and Android client certificate alias
 
 ### Free self-hosted relay pairing
 The optional lab now accepts a single pairing file from our own [Rust relay](docs/self-hosted-relay.md). The relay creates its private CA and both credentials automatically. No purchased domain or certificate, external TLS terminator, or manual port settings are required. A reachable Linux host is still required. The Home accelerator remains relay-free.
+
+### Embedded Android relay
+Settings > Relay server starts a first-party Rust mutual-TLS server on this phone's automatically selected IPv4 address. Export one pairing file and import it on the other phone. The initial stock-Android userspace endpoint handles only private ICMP and UDP echo, not arbitrary Internet egress. No Linux host, Shizuku, VPN or root is required on the server phone; both client networks must actually reach it. Home accelerator remains separate. See [embedded relay](docs/embedded-relay.md).
