@@ -33,8 +33,17 @@ pub fn server_config(mut tls:rustls::ServerConfig)->Result<ServerConfig>{
 /// The caller must supply the address of a network actually available locally.
 pub async fn add_path(connection:&Connection,remote:SocketAddr,local:IpAddr)->Result<Path>{
     if !connection.is_multipath_enabled(){return Err(io::Error::other("Multipath not negotiated").into())}
-    let path=timeout(Duration::from_secs(10),connection.open_path(FourTuple::new(remote,Some(local)),PathStatus::Available)).await??;
-    Ok(path)
+    // The peer may issue its spare connection IDs asynchronously after the
+    // handshake. Retry only that transient condition, within a fixed deadline.
+    timeout(Duration::from_secs(10),async{
+        loop{
+            match connection.open_path(FourTuple::new(remote,Some(local)),PathStatus::Available).await{
+                Ok(path)=>return Ok(path),
+                Err(noq::PathError::RemoteCidsExhausted)=>tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(err)=>return Err(Box::new(err) as Box<dyn std::error::Error+Send+Sync>),
+            }
+        }
+    }).await?
 }
 /// Caller has already authenticated and authorized the flow destination.
 /// Connect externally before invoking this bridge; no untrusted address or
@@ -88,7 +97,7 @@ mod tests{
             let (_dir,client_config,server_config,expected)=credentials();
             let server=Endpoint::server(server_config,"127.0.0.1:0".parse().unwrap()).unwrap();
             let remote=server.local_addr().unwrap();
-            let mut client=Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+            let client=Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
             client.set_default_client_config(client_config);
             let origin=TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin_addr=origin.local_addr().unwrap();
