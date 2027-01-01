@@ -229,6 +229,15 @@ class BondingLabService:VpnService(){
             nativeTun.use{check(NativeCore.attachQuicTun(id,it.fd))}
             ShieldState.status.value="Multipath QUIC active"
             ShieldState.log("Multipath QUIC: authenticated relay and two validated paths")
+            while(!done.isCompleted&&!stopping){
+                val values=NativeCore.quicTraffic(id)
+                if(values!=null&&values.size==4)ShieldState.bondingLabTraffic.value=BondingLabTraffic(values[0],values[1],values[2],values[3])
+                when(NativeCore.quicStatus(id)){
+                    2->ShieldState.status.value="Multipath QUIC active"
+                    3->ShieldState.status.value="Multipath QUIC recovering"
+                }
+                delay(1000)
+            }
             done.await()
             if(!stopping)ShieldState.notice.value="Multipath QUIC session ended. Start again to reconnect."
             return true

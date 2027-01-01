@@ -5,6 +5,7 @@ object NativeCore {
     @JvmStatic external fun probeSocketBinding(networkHandle:Long):Int
     @JvmStatic external fun reserveQuic():Long
     @JvmStatic external fun quicStatus(id:Long):Int
+    @JvmStatic external fun quicTraffic(id:Long):LongArray?
     @JvmStatic external fun stopQuic(id:Long)
     @JvmStatic external fun releaseQuic(id:Long)
     @JvmStatic external fun attachQuicTun(id:Long,fd:Int):Boolean

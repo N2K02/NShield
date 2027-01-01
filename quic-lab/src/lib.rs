@@ -9,8 +9,8 @@ pub const ALPN:&[u8]=b"nshield-mpquic-lab/1";
 pub fn transport()->Arc<TransportConfig>{
     let mut transport=TransportConfig::default();
     transport.max_concurrent_multipath_paths(4)
-        .default_path_keep_alive_interval(Some(Duration::from_secs(10)))
-        .default_path_max_idle_timeout(Some(Duration::from_secs(30)))
+        .default_path_keep_alive_interval(Some(Duration::from_secs(5)))
+        .default_path_max_idle_timeout(Some(Duration::from_secs(15)))
         .max_concurrent_bidi_streams(64u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .stream_receive_window((256*1024u32).into())

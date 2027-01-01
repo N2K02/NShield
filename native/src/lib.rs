@@ -254,3 +254,13 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_runQuic(
     quic_transport::release(id);
     if result==Some(true){0}else{-1}
 }
+
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_quicTraffic(env:JNIEnv,_:JClass,id:i64)->jni::sys::jlongArray{
+    let Some(bytes)=quic_transport::traffic(id)else{return std::ptr::null_mut()};
+    let Ok(array)=env.new_long_array(4)else{return std::ptr::null_mut()};
+    let values=bytes.map(|v|v.min(i64::MAX as u64)as i64);
+    if env.set_long_array_region(&array,0,&values).is_err(){return std::ptr::null_mut()}
+    array.into_raw()
+}

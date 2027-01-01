@@ -104,7 +104,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                 Text(status,style=MaterialTheme.typography.titleMedium)
                 Text("Wi-Fi  ↑ "+TrafficMetrics.bytes(traffic.wifiUp)+"   ↓ "+TrafficMetrics.bytes(traffic.wifiDown))
                 Text("Mobile  ↑ "+TrafficMetrics.bytes(traffic.mobileUp)+"   ↓ "+TrafficMetrics.bytes(traffic.mobileDown))
-                Text("TLS stream bytes, including framing; not physical-link rates or unique application goodput.",style=MaterialTheme.typography.bodySmall)
+                Text(if(status.startsWith("Multipath QUIC"))"QUIC path UDP bytes, including protocol overhead and retransmissions; not application goodput." else "TLS stream bytes, including framing; not physical-link rates or unique application goodput.",style=MaterialTheme.typography.bodySmall)
                 Button(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop bonding lab")}
             }else if(saved!=null){
                 Button(enabled=canEdit&&android.os.Build.VERSION.SDK_INT>=29,onClick={
