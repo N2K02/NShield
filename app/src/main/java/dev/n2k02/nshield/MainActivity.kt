@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
         val scope=rememberCoroutineScope()
         val desiredEnabled by ShieldRun.enabled.collectAsState()
         val cellularMode by ShieldState.cellularMode.collectAsState()
+        val singleLink by ShieldState.singleLink.collectAsState()
         var wifiOnlyReading by remember { mutableStateOf<WifiOnlyReading?>(null) }
         val resumePending by ShieldRun.pending.collectAsState()
         val status by ShieldState.status.collectAsState()
@@ -159,11 +160,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        LaunchedEffect(cellularMode,desiredEnabled,active,pending,page){
+        LaunchedEffect(cellularMode,singleLink,desiredEnabled,active,pending,page){
             wifiOnlyReading=null
-            if(!cellularMode.dualEligible&&desiredEnabled&&!active&&!pending&&page=="Home"){
+            if((singleLink!=SingleLink.NONE||!cellularMode.dualEligible)&&!active&&!pending&&page=="Home"){
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
-                    val meter=WifiOnlyMeter()
+                    val meter=WifiOnlyMeter(singleLink==SingleLink.MOBILE)
                     try{while(true){
                         wifiOnlyReading=withContext(Dispatchers.IO){meter.read(this@MainActivity)}
                         delay(1500)
@@ -240,21 +241,26 @@ class MainActivity : ComponentActivity() {
                                 }})
                         }
                         else->{
-                            val single=cellularMode.wifiOnly
+                            val mobileSingle=singleLink==SingleLink.MOBILE&&!active&&!pending
+                            val wifiSingle=singleLink==SingleLink.WIFI&&!active&&!pending
+                            val single=wifiSingle||mobileSingle
                             val both=wifi&&mobile
-                            val shownWifi=if(!cellularMode.dualEligible&&!active)wifiOnlyReading?.validated==true else wifi
-                            val shownWt=if(!cellularMode.dualEligible&&!active)wifiOnlyReading?.traffic else wt
-                            val rates=TrafficMetrics.combined(shownWt,if(single)null else mt)
+                            val shownWifi=if(mobileSingle)false else if((wifiSingle||!cellularMode.dualEligible)&&!active)wifiOnlyReading?.validated==true else wifi
+                            val shownWt=if(mobileSingle)null else if((wifiSingle||!cellularMode.dualEligible)&&!active)wifiOnlyReading?.traffic else wt
+                            val shownMobile=if(mobileSingle)wifiOnlyReading?.validated==true else mobile
+                            val shownMt=if(mobileSingle)wifiOnlyReading?.traffic else mt
+                            val rates=TrafficMetrics.combined(shownWt,if(wifiSingle)null else shownMt)
                             Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(30.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)){
                                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                         Icon(painterResource(R.drawable.ic_accelerator_notification),null,modifier=Modifier.size(36.dp))
                                         Spacer(Modifier.weight(1f))
-                                        if(single)StatusPill("Wi-Fi only",shownWifi)
+                                        if(mobileSingle)StatusPill("Mobile data only",shownMobile)
+                                        else if(wifiSingle)StatusPill("Wi-Fi only",shownWifi)
                                         else StatusPill(if(ready)"Shizuku ready" else "Setup required",ready)
                                     }
-                                    Text(if(single)"Wi-Fi diagnostics" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";single&&!active&&desiredEnabled->if(shownWifi)"Wi-Fi only • normal routing" else "Waiting for Wi-Fi • normal routing";single&&!active->cellularMode.explanation;active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;desiredEnabled->resumePending.ifBlank{"Waiting to resume safely"};else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
+                                    Text(if(mobileSingle)"Mobile data diagnostics" else if(wifiSingle)"Wi-Fi diagnostics" else "Internet accelerator",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                                    Text(when{busy&&needsStop->"Stopping…";pending&&!active->"Restore required";mobileSingle&&desiredEnabled->"Mobile data only • normal routing";mobileSingle->"Mobile data available";wifiSingle&&!active&&desiredEnabled->if(shownWifi)"Wi-Fi only • normal routing" else "Waiting for Wi-Fi • normal routing";wifiSingle&&!active->cellularMode.explanation;active&&status=="System routing active"&&activity.bothObserved->"Traffic on both connections";active&&status=="System routing active"&&both->"Both connections available";needsStop->status;desiredEnabled->resumePending.ifBlank{"Waiting to resume safely"};else->"Ready to connect"},style=MaterialTheme.typography.titleMedium)
                                     Text(rates?.let{TrafficMetrics.speed(it.first)}?:"— Mbps",style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
                                     Text("Download • observed device traffic",style=MaterialTheme.typography.labelMedium)
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
@@ -296,7 +302,9 @@ class MainActivity : ComponentActivity() {
                                     Text(if(single)"Normal Android routing • no VPN" else "Automatic system routing • No VPN",style=MaterialTheme.typography.bodyMedium)
                                 }
                             }
-                            if(single){
+                            if(mobileSingle){
+                                LinkTile("Mobile data (4G/5G)",Icons.Rounded.SignalCellularAlt,shownMobile,0.0,0,Modifier.fillMaxWidth(),shownMt,true)
+                            }else if(wifiSingle){
                                 LinkTile("Wi-Fi",Icons.Rounded.Wifi,shownWifi,0.0,0,Modifier.fillMaxWidth(),shownWt,true)
                             }else BoxWithConstraints(Modifier.fillMaxWidth()){
                                 if(maxWidth<340.dp||LocalDensity.current.fontScale>1.2f)Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -319,7 +327,8 @@ class MainActivity : ComponentActivity() {
                                     else->{}
                                 }
                             }
-                            Text(if(single)"No cellular connection is requested. Wi-Fi-only diagnostics observe normal traffic; they do not create extra bandwidth. Updates may offer supported Wi-Fi parallel downloads."
+                            Text(if(mobileSingle)"No Wi-Fi connection is requested. Mobile-only diagnostics observe normal traffic. Explicit parallel tests use mobile data and cannot create extra bandwidth."
+                                else if(wifiSingle)"No cellular connection is requested. Wi-Fi-only diagnostics observe normal traffic; they do not create extra bandwidth. Updates may offer supported Wi-Fi parallel downloads."
                                 else cellularMode.explanation+" • Automatically distributes supported apps between available links. Mobile data charges may apply.",
                                 Modifier.padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }

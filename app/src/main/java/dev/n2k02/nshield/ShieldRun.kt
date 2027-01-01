@@ -32,19 +32,22 @@ internal object ShieldRun{
     }
     @Synchronized fun request(c:Context,foreground:Boolean=false){
         init(c)
-        if(!enabled.value){if(foreground)CellularAvailability.refresh(c);return}
+        val previousLink=ShieldState.singleLink.value
+        val mode=CellularAvailability.refresh(c)
+        if(previousLink!=ShieldState.singleLink.value)lastAttempt=0L
+        if(!enabled.value)return
         if(admission.runningOrQueued()||ShieldState.nativeActive.value)return
         if(admission.installing()){pending.value="Waiting for verified update installation";return}
         val now=android.os.SystemClock.elapsedRealtime()
         if(!foreground&&lastAttempt!=0L&&now-lastAttempt<15_000)return
         lastAttempt=now
-        val mode=CellularAvailability.refresh(c)
         val existing=SystemRouting(c)
-        val startPath=cellularStartPath(mode,existing.pending)
+        val single=ShieldState.singleLink.value
+        val startPath=cellularStartPath(mode,existing.pending,single)
         if(startPath==CellularStartPath.PASSIVE){
             // No cell request, service, traffic or Shizuku requirement for passive
             // Wi-Fi only/temporarily unavailable mode. ON remains durable.
-            pending.value=if(mode.wifiOnly)"Wi-Fi only • normal routing" else mode.explanation
+            pending.value=when(single){SingleLink.WIFI->"Wi-Fi only • normal routing";SingleLink.MOBILE->"Mobile data only • normal routing";else->mode.explanation}
             return
         }
         if(Build.VERSION.SDK_INT<33){pending.value="System routing unavailable";return}
@@ -69,7 +72,8 @@ internal object ShieldRun{
         init(c)
         pending.value=when{
             !restored->"Restore required before another start"
-            enabled.value&&ShieldState.cellularMode.value.wifiOnly->"Wi-Fi only • normal routing"
+            enabled.value&&ShieldState.singleLink.value==SingleLink.MOBILE->"Mobile data only • normal routing"
+            enabled.value&&ShieldState.singleLink.value==SingleLink.WIFI->"Wi-Fi only • normal routing"
             enabled.value->"Waiting to resume safely"
             else->""
         }
@@ -96,10 +100,11 @@ class NShieldApplication:android.app.Application(){
         })}
         runCatching{getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
             object:ConnectivityManager.NetworkCallback(){
-                override fun onAvailable(network:android.net.Network){handler.post{if(ShieldRun.enabled.value)ShieldRun.request(this@NShieldApplication)}}
+                override fun onAvailable(network:android.net.Network){handler.post{ShieldRun.request(this@NShieldApplication)}}
                 override fun onCapabilitiesChanged(network:android.net.Network,caps:NetworkCapabilities){
-                    if(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))handler.post{if(ShieldRun.enabled.value)ShieldRun.request(this@NShieldApplication)}
+                    handler.post{ShieldRun.request(this@NShieldApplication)}
                 }
+                override fun onLost(network:android.net.Network){handler.post{ShieldRun.request(this@NShieldApplication)}}
             },handler)}
     }
 }

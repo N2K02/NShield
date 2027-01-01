@@ -97,14 +97,16 @@ internal object ParallelLinkProbe{
             }
         }finally{lock.unlock()}
     }
-    /** Explicit Wi-Fi-only comparison of equal payloads; 4 MiB total, no
+    /** Explicit single-link comparison of equal payloads; 4 MiB total, no
      * background traffic, no process binding and no third-party app socket split.
      * Actual parallel readers are bounded to two independent finite requests. */
-    suspend fun runWifi(context:Context):WifiParallelReading?{
+    suspend fun runWifi(context:Context):WifiParallelReading?=runSingle(context,SingleLink.WIFI)
+    suspend fun runMobile(context:Context):WifiParallelReading?=runSingle(context,SingleLink.MOBILE)
+    private suspend fun runSingle(context:Context,link:SingleLink):WifiParallelReading?{
         if(!lock.tryLock())return null
         var token:Long?=null
         try{
-            if(!ShieldState.cellularMode.value.wifiOnly||ShieldState.nativeActive.value||SystemRouting(context).pending)return null
+            if(CellularAvailability.singleLink(context)!=link||ShieldState.nativeActive.value||SystemRouting(context).pending)return null
             val reservation=ShieldRun.admission.reserve(ShieldRun.enabled.value)?:return null
             token=ShieldRun.admission.claim(reservation,ShieldRun.enabled.value)
             if(token==null){ShieldRun.admission.reject(reservation);return null}
@@ -112,11 +114,12 @@ internal object ParallelLinkProbe{
                 val cm=context.getSystemService(ConnectivityManager::class.java)?:return@withContext null
                 val pm=context.getSystemService(PowerManager::class.java)?:return@withContext null
                 val w=cm.activeNetwork?:return@withContext null
+                val transport=if(link==SingleLink.MOBILE)NetworkCapabilities.TRANSPORT_CELLULAR else NetworkCapabilities.TRANSPORT_WIFI
                 fun allowed():Boolean=runCatching{
                     val caps=cm.getNetworkCapabilities(w)
                     ShieldRun.enabled.value&&!ShieldState.nativeActive.value&&!SystemRouting(context).pending&&
-                        CellularAvailability.read(context).wifiOnly&&cm.activeNetwork==w&&valid(caps,NetworkCapabilities.TRANSPORT_WIFI)&&
-                        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true&&
+                        CellularAvailability.singleLink(context)==link&&cm.activeNetwork==w&&valid(caps,transport)&&
+                        (link==SingleLink.MOBILE||caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true)&&
                         cm.restrictBackgroundStatus!=ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED&&
                         !pm.isPowerSaveMode&&(Build.VERSION.SDK_INT<29||pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)&&
                         AdaptiveLivePolicy.communicationClear(context)
@@ -138,7 +141,7 @@ internal object ParallelLinkProbe{
                 val workers=WifiParallelPolicy.workers(solo.elapsedMs,elapsed,overlap,true)
                 if(workers==0)return@withContext null
                 WifiParallelReading(solo,first,second,elapsed,overlap,workers).also{r->
-                    ShieldState.log("Wi-Fi owned test: single="+r.solo.kbps+" parallel="+r.combinedKbps+" kbps, overlappingMs="+r.overlapMs+" preferredTestWorkers="+r.workers)
+                    ShieldState.log(link.name+" owned test: single="+r.solo.kbps+" parallel="+r.combinedKbps+" kbps, overlappingMs="+r.overlapMs+" preferredTestWorkers="+r.workers)
                 }
             }
         }finally{

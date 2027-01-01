@@ -22,10 +22,18 @@ internal enum class CellularMode(val wire:Int){
     companion object{fun fromWire(n:Int)=entries.firstOrNull{it.wire==n}?:UNKNOWN}
 }
 internal enum class CellularStartPath { PASSIVE, RESTORE_ONLY, DUAL }
-internal fun cellularStartPath(mode:CellularMode,ownedJournalPending:Boolean):CellularStartPath=when{
+internal fun cellularStartPath(mode:CellularMode,ownedJournalPending:Boolean,singleLink:SingleLink=SingleLink.NONE):CellularStartPath=when{
+    singleLink!=SingleLink.NONE->if(ownedJournalPending)CellularStartPath.RESTORE_ONLY else CellularStartPath.PASSIVE
     mode.dualEligible->CellularStartPath.DUAL
     ownedJournalPending->CellularStartPath.RESTORE_ONLY
     else->CellularStartPath.PASSIVE
+}
+internal enum class SingleLink { NONE, WIFI, MOBILE }
+internal fun singleLinkFor(mode:CellularMode,wifi:Boolean,cell:Boolean,validated:Boolean,notVpn:Boolean):SingleLink=when{
+    validated&&notVpn&&cell&&!wifi&&mode.dualEligible->SingleLink.MOBILE
+    mode.wifiOnly->SingleLink.WIFI
+    validated&&notVpn&&wifi&&!cell&&!mode.dualEligible->SingleLink.WIFI
+    else->SingleLink.NONE
 }
 /** Public capability reads only. No SIM identifiers, subscription identifiers,
  * permission grant, network request, or telephony setting writes. */
@@ -78,7 +86,16 @@ internal object CellularAvailability{
         }else IntArray(0)
         classify(1,observed,data,slots)
     }.getOrDefault(CellularMode.UNKNOWN)
+    fun singleLink(c:Context,mode:CellularMode=read(c)):SingleLink=runCatching{
+        val cm=c.getSystemService(ConnectivityManager::class.java)
+        val caps=cm?.activeNetwork?.let{cm.getNetworkCapabilities(it)}
+        singleLinkFor(mode,caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true,
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true,
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true,
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)==true)
+    }.getOrDefault(if(mode.wifiOnly)SingleLink.WIFI else SingleLink.NONE)
     fun refresh(c:Context)=read(c).also{
+        ShieldState.singleLink.value=singleLink(c,it)
         if(ShieldState.cellularMode.value!=it){
             ShieldState.cellularMode.value=it
             ShieldState.log("Cellular mode: "+it.name)

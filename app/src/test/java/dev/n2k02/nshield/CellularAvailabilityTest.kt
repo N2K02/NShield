@@ -17,6 +17,18 @@ class CellularAvailabilityTest{
     assertEquals(CellularStartPath.DUAL,cellularStartPath(CellularMode.READY,false))
     assertEquals(CellularStartPath.DUAL,cellularStartPath(CellularMode.READY,true))
  }
+ @Test fun activeTransportDeterminesSingleLinkAndRestoration(){
+    assertEquals(SingleLink.MOBILE,singleLinkFor(CellularMode.READY,false,true,true,true))
+    assertEquals(SingleLink.NONE,singleLinkFor(CellularMode.READY,true,false,true,true))
+    assertEquals(SingleLink.WIFI,singleLinkFor(CellularMode.UNAVAILABLE,true,false,true,true))
+    assertEquals(SingleLink.WIFI,singleLinkFor(CellularMode.NO_SIM,false,false,false,true))
+    assertEquals(SingleLink.NONE,singleLinkFor(CellularMode.READY,false,true,false,true))
+    assertEquals(SingleLink.NONE,singleLinkFor(CellularMode.READY,false,true,true,false))
+    assertEquals(SingleLink.NONE,singleLinkFor(CellularMode.UNAVAILABLE,false,true,true,true))
+    assertEquals(CellularStartPath.PASSIVE,cellularStartPath(CellularMode.READY,false,SingleLink.MOBILE))
+    assertEquals(CellularStartPath.RESTORE_ONLY,cellularStartPath(CellularMode.READY,true,SingleLink.MOBILE))
+    assertEquals(CellularStartPath.PASSIVE,cellularStartPath(CellularMode.UNAVAILABLE,false,SingleLink.WIFI))
+ }
  @Test fun parallelismRequiresEqualWindowGainAndVerifiedOverlap(){
     assertEquals(2,WifiParallelPolicy.fallback(1150,1000,500,true))
     assertEquals(1,WifiParallelPolicy.fallback(1149,1000,500,true))

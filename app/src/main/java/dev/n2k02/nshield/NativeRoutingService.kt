@@ -39,7 +39,7 @@ class NativeRoutingService:Service(){
         try{
             routing=SystemRouting(this)
             val mode=CellularAvailability.refresh(this)
-            val startPath=cellularStartPath(mode,routing.pending)
+            val startPath=cellularStartPath(mode,routing.pending,ShieldState.singleLink.value)
             val manager=getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("native_routing","System accelerator",NotificationManager.IMPORTANCE_LOW).apply{
                 description="Optional background acceleration status. Turning off this channel does not stop the accelerator."
@@ -47,7 +47,7 @@ class NativeRoutingService:Service(){
             })
             val stop=PendingIntent.getService(this,15,Intent(this,NativeRoutingService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             startForeground(3,Notification.Builder(this,"native_routing").setSmallIcon(R.drawable.ic_accelerator_notification).setContentTitle("NShield system accelerator")
-                .setOnlyAlertOnce(true).setContentText(if(mode.dualEligible)"No VPN • Wi-Fi and mobile data" else "Restoring original routing").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
+                .setOnlyAlertOnce(true).setContentText(if(startPath==CellularStartPath.DUAL)"No VPN • Wi-Fi and mobile data" else "Restoring original routing").addAction(Notification.Action.Builder(null,"Stop",stop).build()).setOngoing(true).build())
             if(startPath!=CellularStartPath.DUAL){
                 // Recheck queued/sticky starts against current hardware/SIM/data state.
                 // Existing journals may require restoration, but never acquire either link here.
@@ -142,12 +142,12 @@ class NativeRoutingService:Service(){
                 if(routing.pending)error("Restore required before another start")
             }
             while(currentCoroutineContext().isActive&&ShieldRun.enabled.value){
-                if(!CellularAvailability.refresh(this).dualEligible)break
+                if(!CellularAvailability.refresh(this).dualEligible||ShieldState.singleLink.value!=SingleLink.NONE)break
                 try{runCycle();break}
                 catch(e:NetworkInterrupted){
                     val restored=restoreOwned()
                     // SIM removal/user data OFF/unknown never retries a cellular lease.
-                    if(restored&&!CellularAvailability.refresh(this).dualEligible)break
+                    if(restored&&(!CellularAvailability.refresh(this).dualEligible||ShieldState.singleLink.value!=SingleLink.NONE))break
                     if(!RecoveryPolicy.mayRetry(true,restored,PrivilegeAudit.authorized()&&routing.permitted,currentCoroutineContext().isActive&&ShieldRun.enabled.value)||attempts>=4)throw e
                     ShieldState.status.value="Waiting for network recovery"
                     ShieldState.internetHealth.value="Normal routing restored • reconnecting automatically"
@@ -250,8 +250,8 @@ class NativeRoutingService:Service(){
                 val now=SystemClock.elapsedRealtime()
                 val interactive=power.isInteractive
                 if(now>=nextPolicyCheck){
-                    if(!withContext(Dispatchers.IO){CellularAvailability.refresh(this@NativeRoutingService).dualEligible})
-                        throw NetworkInterrupted("Cellular unavailable; restoring original routing")
+                    if(!withContext(Dispatchers.IO){CellularAvailability.refresh(this@NativeRoutingService).dualEligible&&ShieldState.singleLink.value==SingleLink.NONE})
+                        throw NetworkInterrupted("Dual connection unavailable; restoring original routing")
                     if(!withContext(Dispatchers.IO){PrivilegeAudit.authorized()&&routing.permitted&&routing.journalMatches()})error("System routing authorization or policy changed")
                     nextPolicyCheck=now+5000
                 }
