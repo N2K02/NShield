@@ -245,6 +245,9 @@ jobs:
           python3 .github/scripts/verify-apk.py "$APK" "$RUNNER_TEMP/nshield-badging.txt" "$VERSION$VERSION_SUFFIX" "$VERSION_CODE"
           "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/nshield-manifest.txt"
           python3 .github/scripts/verify-shared-apk.py "$APK" "$RUNNER_TEMP/nshield-manifest.txt"
+          FIXTURE_CODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fixtureCode"])' "$RUNNER_TEMP/nshield-auto-fixture.json")
+          "$BT/aapt" dump badging "$RUNNER_TEMP/nshield-auto-host.apk" > "$RUNNER_TEMP/nshield-auto-host-badging.txt"
+          python3 .github/scripts/verify-apk.py "$RUNNER_TEMP/nshield-auto-host.apk" "$RUNNER_TEMP/nshield-auto-host-badging.txt" "$VERSION-experimental.0" "$FIXTURE_CODE"
       - name: Prepare official Shizuku and UI tools for isolated signed emulator
         run: |
           set -euo pipefail

@@ -15,9 +15,15 @@ def wait(action,seconds=90):
         if isinstance(value,ET.Element) or value:return value
         time.sleep(2)
     raise AssertionError('Bounded signed host wait failed')
-def version():
-    m=re.search(r'versionCode:(\d+)',adb('shell','pm','list','packages','--show-versioncode',pkg))
+def exact_package_version(raw):
+    m=re.search(r'(?m)^package:'+re.escape(pkg)+r'\s+versionCode:(\d+)(?:\s|$)',raw)
     return int(m.group(1)) if m else None
+# Android package filtering is substring-based; the separately installed native
+# probe must never satisfy the host APK version gate.
+assert exact_package_version("package:"+pkg+".probe versionCode:1\npackage:"+pkg+" versionCode:42")==42
+assert exact_package_version("package:"+pkg+".probe versionCode:1") is None
+def version():
+    return exact_package_version(adb('shell','pm','list','packages','--show-versioncode',pkg))
 def nodes():
     try:
         raw=adb('shell','uiautomator','dump','/sdcard/nshield-auto.xml')
@@ -73,7 +79,8 @@ def no_route():
 assert adb('shell','id','-u')=='2000'
 before=adb('shell','settings','get','secure','mobile_data_preferred_uids')
 # Reuse same verified signed test probe from the prior native smoke.
-adb('uninstall',pkg);adb('install','-r',host,timeout=180);assert version()==meta['fixtureCode']
+adb('uninstall',pkg);adb('install','-r',host,timeout=180)
+assert version()==meta['fixtureCode'],('Actual host package version mismatch',version(),meta['fixtureCode'])
 adb('install','-r',shizuku,timeout=180)
 location=adb('shell','pm','path',manager).splitlines()[0].removeprefix('package:')
 assert re.fullmatch(r'/data/app/[A-Za-z0-9_./=~+-]+/base\.apk',location)
@@ -89,7 +96,7 @@ adb('shell',starter,'--apk='+location,timeout=40)
 # Unknown usage evidence, even while OFF, must not install. No existing call or route is manipulated.
 launch();open_updates();enable_default_off()
 wait(lambda:find('An active session is using this app'),seconds=180)
-assert version()==meta['fixtureCode'];no_route()
+assert version()==meta['fixtureCode'],('Blocked host changed unexpectedly',version(),meta['fixtureCode']);no_route()
 print('NSHIELD_AUTO_UNKNOWN_MANUAL_ONLY_OK',flush=True)
 # Fresh synthetic host state (never user data). Explicit Shizuku consent remains normal UI.
 adb('shell','pm','clear',pkg)
