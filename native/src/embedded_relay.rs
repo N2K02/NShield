@@ -167,11 +167,10 @@ pub(crate) fn run(id:i64,dir:&Path,host:&str)->io::Result<()>{
     if !relay_identity::valid_host(&host.to_string()){return Err(invalid("invalid relay address"))}
     let _=rustls::crypto::ring::default_provider().install_default();
     if !dir.exists(){
-        // Identity directories are scoped to the chosen address and stored only
-        // in app-private storage. The same address reuses existing pairing.
+        // Stable app-private identity is independent of the listener address.
         let parent=dir.parent().ok_or_else(||invalid("identity parent"))?;
         let staging=parent.join(format!(".relay-stage-{}-{}",std::process::id(),id));
-        let created=relay_identity::initialize(&staging,&host.to_string()).map_err(|_|invalid("credential generation"));
+        let created=relay_identity::initialize(&staging,"nshield-relay.local").map_err(|_|invalid("credential generation"));
         if created.is_err(){let _=fs::remove_dir_all(&staging);return created}
         if let Err(e)=fs::rename(&staging,dir){let _=fs::remove_dir_all(&staging);return Err(e)}
     }

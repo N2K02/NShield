@@ -19,15 +19,42 @@ class EmbeddedRelayService:Service(){
     private var profile:File?=null
     private var companion=false
     private var started=false
+    private var boundHost:String?=null
+    private var discovery:java.io.Closeable?=null
+    private var restart=false
     private val retry=Runnable{launchWorker()}
     @Volatile private var stopping=false
     private val poll=object:Runnable{
         override fun run(){
             if(stopping||token==0L)return
+            if(address()!=boundHost){
+                restart=true;discovery?.close();discovery=null
+                ShieldState.embeddedRelayProfile.value=null
+                ShieldState.embeddedRelayStatus.value="Updating relay address"
+                NativeCore.stopEmbeddedRelay(token)
+                return
+            }
             val value=NativeCore.embeddedRelayStatus(token)
+            if(value in 1..2&&discovery==null){
+                val host=boundHost
+                val original=profile
+                if(host!=null&&original!=null){
+                    runCatching{
+                        val data=org.json.JSONObject(original.readText())
+                        val ca=android.util.Base64.decode(data.getString("ca"),android.util.Base64.NO_WRAP)
+                        data.put("address",host)
+                        val exported=File(cacheDir,"nshield-pairing-current.json")
+                        val atomic=android.util.AtomicFile(exported)
+                        val stream=atomic.startWrite()
+                        try{stream.write(data.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}catch(e:Exception){atomic.failWrite(stream);throw e}
+                        ShieldState.embeddedRelayProfile.value=exported
+                        discovery=RelayDiscovery.advertise(this@EmbeddedRelayService,ca,host)
+                    }
+                }
+            }
             when(value){
-                1->{ShieldState.embeddedRelayStatus.value="Ready for paired client";ShieldState.embeddedRelayProfile.value=profile}
-                2->{ShieldState.embeddedRelayStatus.value="Paired client connected";ShieldState.embeddedRelayProfile.value=profile}
+                1->{ShieldState.embeddedRelayStatus.value="Ready for paired client"}
+                2->{ShieldState.embeddedRelayStatus.value="Paired client connected"}
             }
             if(value>=0)handler.postDelayed(this,500)
         }
@@ -84,7 +111,15 @@ class EmbeddedRelayService:Service(){
         }
         val parent=File(filesDir,"relay-identities")
         if(!parent.isDirectory&&!parent.mkdirs()){fail("Relay identity storage unavailable.");return}
-        val dir=File(parent,host)
+        val dir=File(parent,"stable")
+        // Preserve a previously issued identity where unambiguous. Its old
+        // certificate hostname remains the TLS name, not a routing address.
+        if(!dir.exists()){
+            val legacy=File(parent,host).takeIf{File(it,"android.nshield-pairing.json").isFile}
+                ?:parent.listFiles()?.filter{it.isDirectory&&File(it,"android.nshield-pairing.json").isFile}?.singleOrNull()
+            if(legacy!=null&&!legacy.renameTo(dir)){fail("Relay identity migration failed.");return}
+        }
+        boundHost=host;restart=false
         profile=File(dir,"android.nshield-pairing.json")
         token=NativeCore.reserveEmbeddedRelay()
         if(token==0L){fail("Relay worker already reserved.");return}
@@ -95,7 +130,10 @@ class EmbeddedRelayService:Service(){
             handler.post{
                 handler.removeCallbacks(poll)
                 token=0;worker=null
+                discovery?.close();discovery=null
                 ShieldState.embeddedRelayProfile.value=null
+                File(cacheDir,"nshield-pairing-current.json").delete()
+                if(restart&&!stopping){handler.post(retry);return@post}
                 ShieldState.embeddedRelayActive.value=false
                 ShieldState.embeddedRelayStatus.value="Stopped"
                 if(!companion)ShieldState.status.value="Stopped"
@@ -116,6 +154,8 @@ class EmbeddedRelayService:Service(){
     }
     private fun requestStop(){
         stopping=true;handler.removeCallbacks(poll);handler.removeCallbacks(retry)
+        discovery?.close();discovery=null
+        File(cacheDir,"nshield-pairing-current.json").delete()
         ShieldState.embeddedRelayProfile.value=null
         ShieldState.embeddedRelayStatus.value="Stopping"
         if(token!=0L)NativeCore.stopEmbeddedRelay(token)

@@ -64,7 +64,7 @@ internal object BondingPreferences {
                 KeyProtection.Builder(KeyProperties.PURPOSE_SIGN)
                     .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512).build())
             check(prefs(context).edit().putString("host",host).putString("alias",alias)
-                .putString("ca",Base64.encodeToString(ca.encoded,Base64.NO_WRAP)).putBoolean("internetApproved",false).commit())
+                .putString("ca",Base64.encodeToString(ca.encoded,Base64.NO_WRAP)).putString("addressHint",RelayDiscovery.numericAddress(profile.optString("address"))?.hostAddress.orEmpty()).putBoolean("internetApproved",false).commit())
         }catch(e:Exception){runCatching{ks.deleteEntry(alias)};throw e}
         if(old!=null)runCatching{ks.deleteEntry(old)}
         return BondingConfig(host,alias)
@@ -84,6 +84,13 @@ internal object BondingPreferences {
     fun quicCa(context:Context,config:BondingConfig):ByteArray{
         require(load(context)==config)
         return cert(decode(prefs(context).getString("ca","").orEmpty())).encoded
+    }
+    fun addressHint(context:Context,config:BondingConfig):java.net.Inet4Address?{
+        require(load(context)==config)
+        return RelayDiscovery.numericAddress(prefs(context).getString("addressHint",null))
+    }
+    fun rememberAddress(context:Context,config:BondingConfig,address:java.net.Inet4Address){
+        if(load(context)==config)prefs(context).edit().putString("addressHint",address.hostAddress).apply()
     }
     fun internetApproved(context:Context)=load(context)!=null&&prefs(context).getBoolean("internetApproved",false)
     fun approveInternet(context:Context,approved:Boolean)=prefs(context).edit().putBoolean("internetApproved",approved).commit()

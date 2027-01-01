@@ -41,11 +41,22 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
         val config=requested;requested=null
         if(result.resultCode==Activity.RESULT_OK&&config!=null)launch(config,requestInternet)
     }
-    fun begin(config:BondingConfig,internet:Boolean){
+    fun beginVpn(config:BondingConfig,internet:Boolean){
         if(BondingLaunch.existingVpn(context)){ShieldState.notice.value="Stop the existing VPN first.";return}
         requestInternet=internet
         val intent=VpnService.prepare(context)
         if(intent==null)launch(config,internet)else{requested=config;consent.launch(intent)}
+    }
+    var pendingLocal by remember{mutableStateOf<BondingConfig?>(null)}
+    val localConsent=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        val config=pendingLocal;pendingLocal=null
+        if(!granted)ShieldState.notice.value="Local discovery requires local network permission."
+        if(config!=null)beginVpn(config,requestInternet)
+    }
+    fun begin(config:BondingConfig,internet:Boolean){
+        requestInternet=internet
+        if(!RelayDiscovery.permitted(context)){pendingLocal=config;localConsent.launch(RelayDiscovery.PERMISSION)}
+        else beginVpn(config,internet)
     }
     if(explainInternet){
         AlertDialog(onDismissRequest={explainInternet=false},title={Text("Enable internet bonding?")},
@@ -53,7 +64,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
             confirmButton={TextButton(onClick={explainInternet=false;saved?.let{begin(it,true)}}){Text("Enable and start")}},
             dismissButton={TextButton(onClick={explainInternet=false}){Text("Cancel")}})
     }
-    val canEdit=editable&&requested==null&&!importing
+    val canEdit=editable&&requested==null&&pendingLocal==null&&!importing
     val scan=rememberLauncherForActivityResult(ScanContract()){result->
         val value=result.contents
         if(value!=null&&editable&&!importing&&ShieldState.status.value=="Stopped"){
@@ -66,6 +77,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                     }
                     approved=false
                     ShieldState.notice.value="Relay paired."
+                    explainInternet=true
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){ShieldState.notice.value="Invalid nShield pairing QR."}
                 finally{importing=false}
@@ -82,6 +94,7 @@ internal fun BondingLabPage(editable:Boolean,onStop:()->Unit){
                     }
                     approved=false
                     ShieldState.notice.value="Relay paired. Delete the original secret pairing file."
+                    explainInternet=true
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){ShieldState.notice.value="Invalid or unavailable nShield pairing file."}
                 finally{importing=false}

@@ -63,3 +63,5 @@ Complete QUIC session loss triggers authenticated reconnection with the original
 
 ### Automatic relay lifecycle
 Home Start on an unpaired device starts native acceleration plus the authenticated Rust relay when Shizuku is ready, or the relay alone without Shizuku. An approved paired client starts the remote bonding VPN instead; it does not listen locally. The Home card exposes pairing when the server is ready. Stop/Quit and the native service's cleanup release the relay; no boot autostart, automatic trust of unknown peers, or external provider. The relay waits automatically for a local IPv4 address. A reachable peer and initial secure pairing remain necessary.
+
+Automatic discovery uses a permanent app-private relay certificate identity and an mDNS service identifier derived from the paired CA. Local address changes no longer regenerate credentials; listeners restart and clients rediscover the trusted relay. Initial QR pairing, Android local-network permission (API 37) and VPN consent remain explicit; no public rendezvous or CGNAT traversal is included.

@@ -103,8 +103,8 @@ class BondingLabService:VpnService(){
         if(internet&&runQuicWithRecovery(config,links,key,chain))return
         check(!stopping)
         val tls=SSLContext.getInstance("TLS").apply{init(arrayOf<ClientIdentity>(ClientIdentity(config.alias,key,chain)),trust,null)}
-        val wifi=connectAutomatically(links.first,config.host,config.wifiPort,tls,internet)
-        val mobile=connectAutomatically(links.second,config.host,config.mobilePort,tls,internet)
+        val wifi=connectAutomatically(links.first,config,config.wifiPort,tls,internet)
+        val mobile=connectAutomatically(links.second,config,config.mobilePort,tls,internet)
         bridge(wifi,0).use{a->bridge(mobile,1).use{b->
         val nativeTun=synchronized(lock){
             check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
@@ -214,9 +214,11 @@ class BondingLabService:VpnService(){
             }
             // Resolve independently and only use an IPv4 address advertised
             // on both physical paths. No DNS request goes through the VPN.
-            val wa=links.first.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)
-            val ma=links.second.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)
-            val remote=wa.firstOrNull{it in ma}?.hostAddress?:return false
+            val discovered=RelayDiscovery.find(this,BondingPreferences.quicCa(this,config))
+            val wa=runCatching{links.first.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)}.getOrDefault(emptyList())
+            val ma=runCatching{links.second.getAllByName(config.host).filterIsInstance<Inet4Address>().filter(BondingConfig::usableAddress)}.getOrDefault(emptyList())
+            val address=discovered?:wa.firstOrNull{it in ma}?:BondingPreferences.addressHint(this,config)?:return false
+            val remote=address.hostAddress?:return false
             wifi=socket(links.first);mobile=socket(links.second)
             if(wifi.localAddress==mobile.localAddress)return false
             a=ParcelFileDescriptor.fromDatagramSocket(wifi)
@@ -239,6 +241,7 @@ class BondingLabService:VpnService(){
                 false
             }==true
             if(!ready||stopping)return false
+            BondingPreferences.rememberAddress(this,config,address)
             val nativeTun=synchronized(lock){
                 check(!stopping&&prepare(this)==null&&!ShieldState.nativeActive.value&&!SystemRouting(this).pending)
                 val existing=session.owner
@@ -334,19 +337,25 @@ class BondingLabService:VpnService(){
     }
     // Resolve using the intended physical network, never the default VPN DNS.
     // Retry transient reachability failures; authentication failure is terminal.
-    private suspend fun connectAutomatically(network:Network,host:String,port:Int,context:SSLContext,internet:Boolean):SecureLane{
+    private suspend fun connectAutomatically(network:Network,config:BondingConfig,port:Int,context:SSLContext,internet:Boolean):SecureLane{
         var attempt=0
         while(true){
             currentCoroutineContext().ensureActive()
             check(!stopping)
             try{
-                val addresses=network.getAllByName(host).filter(BondingConfig::usableAddress).distinct().take(4)
+                val discovered=RelayDiscovery.find(this,BondingPreferences.quicCa(this,config))
+                val resolved=runCatching{network.getAllByName(config.host).filter(BondingConfig::usableAddress)}.getOrDefault(emptyList())
+                val addresses=(listOfNotNull(discovered)+resolved+listOfNotNull(BondingPreferences.addressHint(this,config))).distinct().take(4)
                 if(addresses.isEmpty())throw java.net.UnknownHostException()
                 var failure:java.io.IOException?=null
                 for(address in addresses){
                     currentCoroutineContext().ensureActive()
                     check(!stopping)
-                    try{return connect(network,address,host,port,context,internet)}
+                    try{
+                        val lane=connect(network,address,config.host,port,context,internet)
+                        if(address is Inet4Address)BondingPreferences.rememberAddress(this,config,address)
+                        return lane
+                    }
                     catch(e:SSLException){throw e}
                     catch(e:java.io.IOException){failure=e}
                 }

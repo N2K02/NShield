@@ -32,6 +32,10 @@ internal fun EmbeddedRelayPage(editable:Boolean,onStop:()->Unit){
     val profile by ShieldState.embeddedRelayProfile.collectAsState()
     val scope=rememberCoroutineScope()
     var exporting by remember{mutableStateOf(false)}
+    val localConsent=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(!granted)ShieldState.notice.value="Local relay discovery requires local network permission."
+        RelayLaunch.start(context)
+    }
     var showingQr by remember{mutableStateOf(false)}
     var qr by remember{mutableStateOf<Bitmap?>(null)}
     LaunchedEffect(showingQr,profile){
@@ -91,7 +95,7 @@ internal fun EmbeddedRelayPage(editable:Boolean,onStop:()->Unit){
                 FilledTonalButton(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("Stop nShield")}
             }else{
                 Text("The relay starts automatically from Home when this device is not using an approved remote relay.",style=MaterialTheme.typography.bodyMedium)
-                Button(enabled=editable,onClick={RelayLaunch.start(context)},modifier=Modifier.fillMaxWidth()){Text("Start relay")}
+                Button(enabled=editable,onClick={if(RelayDiscovery.permitted(context))RelayLaunch.start(context)else localConsent.launch(RelayDiscovery.PERMISSION)},modifier=Modifier.fillMaxWidth()){Text("Start relay")}
             }
             Text("Import the exported secret file on the other phone in Bonding lab. Both physical networks must be able to reach this phone. The paired client can use public IPv4/IPv6 TCP and UDP with Multipath QUIC. Both paths must reach this device. Private destinations are blocked.",style=MaterialTheme.typography.bodySmall)
         }

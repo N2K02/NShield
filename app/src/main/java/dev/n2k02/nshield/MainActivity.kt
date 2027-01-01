@@ -165,6 +165,22 @@ class MainActivity : ComponentActivity() {
                 finally{busy=false}
             }
         }
+        fun startAutomatic(){
+            when(AcceleratorMode.choose(true,BondingLaunch.existingVpn(this@MainActivity),paired!=null,bondingApproved,android.os.Build.VERSION.SDK_INT>=29,ready)){
+                                            AcceleratorMode.Choice.BLOCKED->ShieldState.notice.value="Stop the existing VPN first."
+                                            AcceleratorMode.Choice.SYSTEM->startNative()
+                                            AcceleratorMode.Choice.RELAY->{if(!RelayLaunch.start(this@MainActivity))ShieldState.notice.value="Relay cannot start. Check setup."}
+                                            AcceleratorMode.Choice.BONDING->paired?.let{c->
+                                                val intent=VpnService.prepare(this@MainActivity)
+                                                if(intent==null){if(!BondingLaunch.start(this@MainActivity,c,true))ShieldState.notice.value="Could not start bonding."}
+                                                else{pendingBonding=c;vpnConsent.launch(intent)}
+                                            }
+                                        }
+        }
+        val localConsent=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+            if(!granted)ShieldState.notice.value="Local relay discovery requires local network permission. Remote connections may still work."
+            startAutomatic()
+        }
         androidx.activity.compose.BackHandler(page!="Home"){page=if(page=="Settings")"Home" else "Settings"}
         Scaffold(snackbarHost={SnackbarHost(snackbar)},
             topBar={TopAppBar(title={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -232,16 +248,8 @@ class MainActivity : ComponentActivity() {
                                     Text("Upload  "+(rates?.let{TrafficMetrics.speed(it.second)}?:"— Mbps"),style=MaterialTheme.typography.titleMedium)
                                     Button(onClick={
                                         if(needsStop)stop()
-                                        else when(AcceleratorMode.choose(true,BondingLaunch.existingVpn(this@MainActivity),paired!=null,bondingApproved,android.os.Build.VERSION.SDK_INT>=29,ready)){
-                                            AcceleratorMode.Choice.BLOCKED->ShieldState.notice.value="Stop the existing VPN first."
-                                            AcceleratorMode.Choice.SYSTEM->startNative()
-                                            AcceleratorMode.Choice.RELAY->{if(!RelayLaunch.start(this@MainActivity))ShieldState.notice.value="Relay cannot start. Check setup."}
-                                            AcceleratorMode.Choice.BONDING->paired?.let{c->
-                                                val intent=VpnService.prepare(this@MainActivity)
-                                                if(intent==null){if(!BondingLaunch.start(this@MainActivity,c,true))ShieldState.notice.value="Could not start bonding."}
-                                                else{pendingBonding=c;vpnConsent.launch(intent)}
-                                            }
-                                        }
+                                        else if(!RelayDiscovery.permitted(this@MainActivity))localConsent.launch(RelayDiscovery.PERMISSION)
+                                        else startAutomatic()
                                     },enabled=!busy&&pendingBonding==null&&(needsStop||automaticBonding||NativeCore.available&&permission!=null),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shape=RoundedCornerShape(30.dp)){
                                         Icon(if(needsStop)Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,null)
                                         Spacer(Modifier.width(8.dp));Text(if(busy&&needsStop)"Stopping…" else if(pending&&!active)"Restore" else if(needsStop)"Stop" else "Start")
