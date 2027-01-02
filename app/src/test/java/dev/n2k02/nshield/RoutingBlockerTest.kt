@@ -1,0 +1,24 @@
+package dev.n2k02.nshield
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class RoutingBlockerTest {
+    @Test fun allowsOnlyClearPolicy(){
+        assertEquals(RoutingBlocker.NONE,RoutingBlocker.evaluate())
+    }
+    @Test fun identifiesEachProtection(){
+        assertEquals(RoutingBlocker.DISABLED,RoutingBlocker.evaluate(enabled=false))
+        assertEquals(RoutingBlocker.BATTERY_SAVER,RoutingBlocker.evaluate(powerSave=true))
+        assertEquals(RoutingBlocker.THERMAL,RoutingBlocker.evaluate(severeThermal=true))
+        assertEquals(RoutingBlocker.COMMUNICATION,RoutingBlocker.evaluate(communicationClear=false))
+        assertEquals(RoutingBlocker.CELLULAR,RoutingBlocker.evaluate(cellularReady=false))
+        assertEquals(RoutingBlocker.DATA_SAVER,RoutingBlocker.evaluate(dataSaver=true))
+        assertEquals(RoutingBlocker.WIFI,RoutingBlocker.evaluate(wifiReady=false))
+        assertEquals(RoutingBlocker.MOBILE,RoutingBlocker.evaluate(mobileReady=false))
+    }
+    @Test fun multipleRestrictionsNeverAdmitWrite(){
+        assertEquals(RoutingBlocker.BATTERY_SAVER,RoutingBlocker.evaluate(powerSave=true,dataSaver=true,mobileReady=false))
+        assertEquals(RoutingBlocker.COMMUNICATION,RoutingBlocker.evaluate(communicationClear=false,cellularReady=false))
+    }
+}

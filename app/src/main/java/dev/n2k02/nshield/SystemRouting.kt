@@ -136,7 +136,11 @@ class SystemRouting(private val context:Context) {
             val fixed=existing.intersect(byUid.keys)
             val initialForeground=UsageDemand.recentlyForeground(context,byUid,System.currentTimeMillis())
             val protectedDefault=initialForeground?.minus(fixed)?:byUid.keys
-            val mayWrite=initialForeground!=null&&defaultBefore!=null&&mobileNetwork!=null&&AdaptiveLivePolicy.permitted(context,defaultBefore,mobileNetwork)
+            val blocker=AdaptiveLivePolicy.blocker(context,defaultBefore,mobileNetwork)
+            val mayWrite=initialForeground!=null&&blocker==RoutingBlocker.NONE
+            ShieldState.log("Routing admission: policy="+blocker.name+" foregroundEvidence="+(initialForeground!=null)+" protected="+protectedDefault.size)
+            if(fixed.isEmpty()&&!mayWrite)return@synchronized if(blocker!=RoutingBlocker.NONE)blocker.detail
+                else "Foreground evidence unavailable; allow Usage Access before changing routing."
             val planningUids=if(mayWrite)byUid.keys-protectedDefault else emptySet()
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val directions=UsageDemand.read(context,byUid.keys)
@@ -168,7 +172,7 @@ class SystemRouting(private val context:Context) {
                 if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized when{
                     !AdaptiveLivePolicy.communicationClear(context)->"Active communication protected; start again after it ends."
                     initialForeground==null->"Foreground evidence unavailable; allow Usage Access before changing routing."
-                    !mayWrite->"Device policy protects normal routing."
+                    blocker!=RoutingBlocker.NONE->blocker.detail
                     else->"No safe dual-network split."
                 }
                 if(read()!=before)return@synchronized "System preference changed externally; retry."
@@ -181,7 +185,7 @@ class SystemRouting(private val context:Context) {
             val selected=ids.map{byUid.getValue(it)}.toSet()
             // Verify the external policy did not change while building the plan.
             if(cm.activeNetwork!=defaultBefore||read()!=before)return@synchronized "Network or preference changed; retry."
-            val result=apply(selected,excluded,managed,before,defaultBefore,ids,byUid)
+            val result=apply(selected,excluded,managed,before,defaultBefore,mobileNetwork,ids,byUid)
             if(pending&&journalMatches()){
                 ShieldState.routePlan.value=RoutePlan(fixed.size+ids.size,byUid.size-fixed.size-ids.size,if(directional)"Directional demand" else if(demand!=null)"Short + recent + daily demand" else "App count + link estimates",true,RouteAssignments.build(byUid,ids,fixed,demand),byUid.filterKeys{it in ids})
                 ShieldState.log("System plan verified: mobile="+(fixed.size+ids.size)+" default="+(byUid.size-fixed.size-ids.size)+" demandPermille="+(DemandForecast.mobileSharePermille(ShieldState.routePlan.value?.apps.orEmpty())?:-1))
@@ -190,7 +194,7 @@ class SystemRouting(private val context:Context) {
             else result
         }catch(_:Exception){"Automatic distribution failed; no verified acceleration. Check Restore if a journal exists."}
     }
-    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean,expectedBefore:String?,expectedDefault:android.net.Network?,expectedIds:Set<Int>,sampledApps:Map<Int,String>):String = synchronized(policyLock) {
+    private fun apply(selected:Set<String>,excluded:Set<String>,managed:Boolean,expectedBefore:String?,expectedDefault:android.net.Network?,expectedMobile:android.net.Network?,expectedIds:Set<Int>,sampledApps:Map<Int,String>):String = synchronized(policyLock) {
         if(!permitted||!PrivilegeAudit.authorized())return@synchronized PrivilegeAudit.snapshot(context).detail
         if(pending)return@synchronized "Restore the previous system preference first."
         if(ShieldState.status.value!="Stopped"&&!(managed&&ShieldState.nativeActive.value))return@synchronized "Stop NShield before applying."
@@ -210,7 +214,11 @@ class SystemRouting(private val context:Context) {
             if(!prefs.edit().putBoolean("pending",true).putBoolean("readOnly",false).putBoolean("absent",before==null)
                 .putString("before",before?:"").putString("applied",next).commit())return@synchronized "Could not save rollback journal."
             if(read()!=before||context.getSystemService(ConnectivityManager::class.java).activeNetwork!=expectedDefault||selectionUids(filtered)!=expectedIds){clear();return@synchronized "Network, app identity or preference changed; no write made."}
-            if(!ShieldRun.enabled.value||!AdaptiveLivePolicy.communicationClear(context)||!CellularAvailability.read(context).dualEligible){clear();return@synchronized "Device policy or active communication protected; no write made."}
+            val finalBlocker=AdaptiveLivePolicy.blocker(context,expectedDefault,expectedMobile)
+            if(finalBlocker!=RoutingBlocker.NONE){
+                clear();ShieldState.log("Routing write blocked: "+finalBlocker.name)
+                return@synchronized finalBlocker.detail
+            }
             if(!Settings.Secure.putString(resolver,UidPreference.KEY,next)||read()!=next){
                 return@synchronized "Write or verification failed. Use Restore to resolve the saved journal."
             }
@@ -247,8 +255,9 @@ class SystemRouting(private val context:Context) {
         val ids=byUid.keys.sorted()
         val locked=(fixed+foreground+demand.busy).intersect(byUid.keys)
         val now=android.os.SystemClock.elapsedRealtime()
-        val allowed=AdaptiveLivePolicy.permitted(context,wifi,mobile)
-        if(!allowed){ShieldState.allocationStatus.value=AllocationReasons.label(6);return@synchronized LiveResult.UNCHANGED}
+        val blocker=AdaptiveLivePolicy.blocker(context,wifi,mobile)
+        val allowed=blocker==RoutingBlocker.NONE
+        if(!allowed){ShieldState.allocationStatus.value=blocker.detail;return@synchronized LiveResult.UNCHANGED}
         val links=AdaptiveLivePolicy.evidence(wifi,mobile,demand.epoch,now)
             ?:run{ShieldState.allocationStatus.value=AllocationReasons.label(4);return@synchronized LiveResult.UNCHANGED}
         // No verified per-UID workload classification from Android; unknown stays conservative.
