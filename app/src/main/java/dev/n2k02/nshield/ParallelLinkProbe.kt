@@ -120,7 +120,7 @@ internal object ParallelLinkProbe{
                     ShieldRun.enabled.value&&!ShieldState.nativeActive.value&&!SystemRouting(context).pending&&
                         CellularAvailability.singleLink(context)==link&&cm.activeNetwork==w&&valid(caps,transport)&&
                         (link==SingleLink.MOBILE||caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true)&&
-                        cm.restrictBackgroundStatus!=ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED&&
+                        DataSaverState.fromStatus(cm.restrictBackgroundStatus)==DataSaverState.OFF&&
                         !pm.isPowerSaveMode&&(Build.VERSION.SDK_INT<29||pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)&&
                         AdaptiveLivePolicy.communicationClear(context)
                 }.getOrDefault(false)

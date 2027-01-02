@@ -113,6 +113,8 @@ class NShieldApplication:android.app.Application(){
         val filter=IntentFilter().apply{
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             addAction(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         runCatching{
             if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED)

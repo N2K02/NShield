@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
     val context=LocalContext.current
     val active by ShieldState.nativeActive.collectAsState()
+    val devicePolicy by AdaptiveLivePolicy.policySnapshot.collectAsState()
     val singleLink by ShieldState.singleLink.collectAsState()
     val mobileOnly=singleLink==SingleLink.MOBILE
     val linkLabel=if(mobileOnly)"Mobile data" else "Wi-Fi"
@@ -29,8 +30,23 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
     var result by remember{mutableStateOf<LinkCalibration?>(null)}
     var testMessage by remember{mutableStateOf("")}
     var multipath by remember{mutableStateOf("Checking")}
-    LaunchedEffect(Unit){multipath=withContext(Dispatchers.IO){MultipathCapability.status()}}
+    LaunchedEffect(Unit){
+        withContext(Dispatchers.IO){AdaptiveLivePolicy.refreshSnapshot(context.applicationContext)}
+        multipath=withContext(Dispatchers.IO){MultipathCapability.status()}
+    }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(14.dp)){
+        Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
+            Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Android policy status",style=MaterialTheme.typography.titleMedium)
+                Text("Data Saver: "+(devicePolicy?.dataSaver?.label?:"Unknown"))
+                Text("Battery Saver: "+when(devicePolicy?.batterySaver){true->"On";false->"Off";null->"Unknown"})
+                Text("Power: "+(devicePolicy?.powerLabel?:"Unknown"))
+                Text("Thermal status: "+(devicePolicy?.thermalStatus?.toString()?:"Unknown"))
+                Text("Usage Access: "+when(devicePolicy?.usageAllowed){true->"Granted";false->"Required";null->"Unknown"})
+                Text("Charging does not disable Data Saver. Routing changes require independent permission and policy checks.",style=MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick={scope.launch{withContext(Dispatchers.IO){AdaptiveLivePolicy.refreshSnapshot(context.applicationContext)}}},modifier=Modifier.fillMaxWidth()){Text("Refresh policy status")}
+            }
+        }
         Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Native network capabilities",style=MaterialTheme.typography.titleMedium)

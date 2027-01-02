@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
             Screen()
         } } }
     }
-    override fun onResume() { super.onResume(); LiveUpdater.onResume(this); ShieldRun.request(this,foreground=true) }
+    override fun onResume() { super.onResume(); LiveUpdater.onResume(this); AdaptiveLivePolicy.refreshSnapshot(this); ShieldRun.request(this,foreground=true) }
 
     @OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
     @Composable private fun Screen(){
@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
         val singleLink by ShieldState.singleLink.collectAsState()
         var wifiOnlyReading by remember { mutableStateOf<WifiOnlyReading?>(null) }
         val resumePending by ShieldRun.pending.collectAsState()
+        val devicePolicy by AdaptiveLivePolicy.policySnapshot.collectAsState()
         val status by ShieldState.status.collectAsState()
         val active by ShieldState.nativeActive.collectAsState()
         val wifi by ShieldState.wifiReady.collectAsState()
@@ -287,6 +288,14 @@ class MainActivity : ComponentActivity() {
                                         StatusPill(if(ready)"Shizuku ready" else "Shizuku setup",ready)
                                         Spacer(Modifier.weight(1f))
                                         if(!ready&&!single)TextButton(onClick={page="Shizuku"},enabled=!busy){Text("Set up")}
+                                    }
+                                    if(desiredEnabled&&!active&&!single&&devicePolicy?.dataSaver?.let{it==DataSaverState.RESTRICTED||it==DataSaverState.EXEMPT}==true){
+                                        Text("Android Data Saver is on independently of charging or Battery Saver. Check Android data settings if you want to resume dual-link routing.",
+                                            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        OutlinedButton(onClick={
+                                            runCatching{startActivity(Intent(android.provider.Settings.ACTION_DATA_USAGE_SETTINGS))}
+                                                .recoverCatching{startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))}
+                                        },enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Open Android data settings")}
                                     }
                                     if(!single&&permission?.usageGranted==false){
                                         Text("Usage Access is required to protect foreground apps before routing changes.",
