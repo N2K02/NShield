@@ -90,7 +90,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
                 Text(autoCalibration,style=MaterialTheme.typography.bodyMedium)
-                Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Optional tests wait for CPU and memory pressure to clear and stop if load becomes unsafe. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 8.5 MiB payload each, up to 6 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
+                Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Optional tests wait for CPU and memory pressure to clear and stop if load becomes unsafe. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 6.5 MiB payload each, up to 4 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(enabled=active&&wifiReady&&mobileReady&&!testing&&!busy,onClick={
                     testing=true;result=null;testMessage=""
                     scope.launch{
@@ -109,9 +109,11 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
                     Text("Mobile only: "+rate(r.mobileSolo.kbps))
                     Text("Parallel combined: "+rate(r.parallel.combinedKbps),style=MaterialTheme.typography.titleLarge)
                     Text("Shared-window contribution: Wi-Fi "+rate(r.parallel.wifiContributionKbps)+" / mobile "+rate(r.parallel.mobileContributionKbps),style=MaterialTheme.typography.bodySmall)
-                    val best=maxOf(r.wifiSolo.kbps,r.mobileSolo.kbps)
-                    val gain=if(best>0)(r.parallel.combinedKbps.toDouble()/best-1)*100 else 0.0
-                    Text(String.format(java.util.Locale.ROOT,"Measured change vs fastest solo link: %+.1f%%",gain),style=MaterialTheme.typography.bodyMedium)
+                    val gain=r.parallelGainPercent
+                    if(gain.isFinite()){
+                        Text(String.format(java.util.Locale.ROOT,"Equal-payload change vs fastest solo link: %+.1f%%",gain),style=MaterialTheme.typography.bodyMedium)
+                        Text(if(gain>=15)"Parallel requests helped this test." else "No material parallel gain in this test; favour useful single-link transfers.",style=MaterialTheme.typography.bodySmall)
+                    }
                     r.uploadRates()?.let{rates->Text("Acknowledged upload: Wi-Fi "+rate(rates[0])+" / mobile "+rate(rates[1]))}
                     Text("Overlapping read windows: "+r.parallel.overlapMs+" ms. Independent HTTPS transfers, not proof of single-app bonding.",style=MaterialTheme.typography.bodySmall)
                 }

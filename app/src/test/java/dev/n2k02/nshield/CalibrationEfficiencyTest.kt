@@ -18,8 +18,15 @@ class CalibrationEfficiencyTest {
         val w=TransferReading(2_097_152,377)
         val m=TransferReading(2_097_152,1410)
         val c=LinkCalibration(1,2,100,w,m,ParallelReading(
-            TransferReading(3_200_000,660),TransferReading(994_304,954),869))
+            TransferReading(1_600_000,660),TransferReading(497_152,954),869))
         assertTrue(c.parallelGainPercent<0)
+    }
+    @Test fun rejectsUnfairGainComparisonAndInvalidBodyTime(){
+        val s=TransferReading(2_097_152,400)
+        val c=LinkCalibration(1,2,100,s,s,ParallelReading(s,s,500))
+        assertTrue(c.parallelGainPercent.isNaN())
+        assertEquals(0L,TransferReading(100,5,10,20).bodyMs)
+        assertEquals(100L,TransferReading(100,150,50,150).bodyMs)
     }
     @Test fun calibrationRequiresMeaningfulMovableDemand(){
         val demand=mapOf(10001 to 2_000_000L,10002 to 1_000_000L,10003 to 0L)

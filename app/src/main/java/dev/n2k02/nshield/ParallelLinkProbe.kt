@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 
 internal data class TransferReading(val bytes:Long,val elapsedMs:Long,val readStartMs:Long=0,val readEndMs:Long=elapsedMs){
     val kbps:Int get()=if(bytes<=0||elapsedMs<=0)0 else (bytes.toDouble()*8/elapsedMs).coerceIn(1.0,10_000_000.0).toInt()
+    val bodyMs:Long get()=(readEndMs-readStartMs).takeIf{it in 1..elapsedMs}?:0
 }
 internal data class ParallelReading(val wifi:TransferReading,val mobile:TransferReading,val elapsedMs:Long){
     val combinedKbps:Int get()=TransferReading(wifi.bytes+mobile.bytes,elapsedMs).kbps
@@ -36,14 +37,15 @@ internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,va
         wifi==wifiHandle&&mobile==mobileHandle&&wifi!=mobile&&now>=measuredAt&&now-measuredAt<=15*60_000L&&
             listOf(wifiSolo,mobileSolo).all{it.bytes==ParallelLinkProbe.PAYLOAD}&&
             listOf(wifiSolo,mobileSolo,parallel.wifi,parallel.mobile).all{it.elapsedMs in 1..15_000}&&
-            parallel.wifi.bytes in 262144..(2*ParallelLinkProbe.PAYLOAD-262144)&&
-            parallel.mobile.bytes in 262144..(2*ParallelLinkProbe.PAYLOAD-262144)&&
-            parallel.wifi.bytes+parallel.mobile.bytes==2*ParallelLinkProbe.PAYLOAD&&
+            parallel.wifi.bytes in 262144..(ParallelLinkProbe.PAYLOAD-262144)&&
+            parallel.mobile.bytes in 262144..(ParallelLinkProbe.PAYLOAD-262144)&&
+            parallel.wifi.bytes+parallel.mobile.bytes==ParallelLinkProbe.PAYLOAD&&
             parallel.elapsedMs in 1..20_000&&parallel.overlapMs in 1..parallel.elapsedMs
     fun weights():IntArray?=NativeCore.calibratedWeights(wifiSolo.kbps,mobileSolo.kbps,parallel.wifiContributionKbps,parallel.mobileContributionKbps)
     val parallelGainPercent:Double get(){
         val best=maxOf(wifiSolo.kbps,mobileSolo.kbps)
-        return if(best>0)(parallel.combinedKbps.toDouble()/best-1)*100 else 0.0
+        return if(best>0&&parallel.wifi.bytes+parallel.mobile.bytes==wifiSolo.bytes&&wifiSolo.bytes==mobileSolo.bytes)
+            (parallel.combinedKbps.toDouble()/best-1)*100 else Double.NaN
     }
 }
 internal data class WifiParallelReading(val solo:TransferReading,val first:TransferReading,val second:TransferReading,
@@ -93,7 +95,7 @@ internal object ParallelLinkProbe{
     }.maxByOrNull{it.second}?.first
     /** Manual or engine-requested test, exact leased networks only for automatic.
      * No process-wide binding or routing writes. Budget charged before sending.
-     * Two solo 2 MiB downloads, a 4 MiB parallel download and two 256 KiB uploads. */
+     * Two solo 2 MiB downloads, an equal-sized 2 MiB parallel download and two 256 KiB uploads. */
     suspend fun run(context:Context,automatic:Boolean=false,expectedWifi:Network?=null,expectedMobile:Network?=null,
                     sessionAllowed:()->Boolean={true}):LinkCalibration?{
         if(!lock.tryLock())return null
@@ -134,15 +136,18 @@ internal object ParallelLinkProbe{
                         return@withContext null
                     }
                     automaticStatus.value="Automatically measuring both links"
-                    ShieldState.log("Auto calibration started: missing directional capacity; max 8.5 MiB payload")
+                    ShieldState.log("Auto calibration started: missing directional capacity; max 6.5 MiB payload")
                 }
                 generation.incrementAndGet();probeStarted=true
                 val a=transfer(w,PAYLOAD,::unchanged)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
                 val b=transfer(m,PAYLOAD,::unchanged)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
-                val payload=NativeCore.parallelPayloads(a.kbps,b.kbps,(2*PAYLOAD).toInt())
-                    ?.takeIf{it.size==2&&it.all{n->n>=262144}&&it.sumOf{n->n.toLong()}==2*PAYLOAD}?:return@withContext null
+                val total=PAYLOAD.toInt()
+                val payload=NativeCore.deadlinePayloads(total,a.elapsedMs.toInt(),a.bodyMs.toInt(),
+                    b.elapsedMs.toInt(),b.bodyMs.toInt(),total)
+                    ?.takeIf{it.size==2&&it.all{n->n>=262144}&&it.sumOf{n->n.toLong()}==PAYLOAD}?:return@withContext null
+                ShieldState.log("Calibration deadline split: Wi-Fi="+payload[0]+" mobile="+payload[1]+" bytes; equal solo/parallel payload="+total)
                 val start=SystemClock.elapsedRealtime()
                 val both=coroutineScope{
                     val x=async{transfer(w,payload[0].toLong(),::unchanged)}
@@ -200,7 +205,10 @@ internal object ParallelLinkProbe{
                         (link==SingleLink.MOBILE||caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)==true)&&
                         DataSaverState.fromStatus(cm.restrictBackgroundStatus)==DataSaverState.OFF&&
                         !pm.isPowerSaveMode&&(Build.VERSION.SDK_INT<29||pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)&&
-                        AdaptiveLivePolicy.communicationClear(context)
+                        AdaptiveLivePolicy.communicationClear(context)&&cm.defaultProxy==null&&
+                        cm.allNetworks.none{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}&&
+                        cm.getLinkProperties(w)?.let{it.httpProxy==null}==true&&
+                        (link!=SingleLink.MOBILE||caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)==true)
                 }.getOrDefault(false)
                 if(!allowed())return@withContext null
                 val solo=transfer(w,PAYLOAD,::allowed)?:return@withContext null
@@ -266,7 +274,8 @@ internal object ParallelLinkProbe{
         return try{
             c.instanceFollowRedirects=false;c.useCaches=false;c.connectTimeout=4000;c.readTimeout=2000
             c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("Connection","close")
-            if(c.responseCode!=200||c.contentLengthLong.let{it>=0&&it!=bytes})return null
+            if(c.responseCode!=200||c.contentLengthLong.let{it>=0&&it!=bytes}||
+                c.contentEncoding?.let{!it.equals("identity",true)}==true)return null
             val buffer=ByteArray(16384);var received=0L
             var readStarted=0L
             c.inputStream.use{input->
@@ -281,6 +290,9 @@ internal object ParallelLinkProbe{
                     if(n<=0)return null
                     received+=n
                 }
+                // When the server does not declare a length, reject an overlong
+                // body instead of accepting an arbitrary prefix as an exact test.
+                if(c.contentLengthLong<0&&input.read()!=-1)return null
             }
             val finished=SystemClock.elapsedRealtime()
             val elapsed=(finished-start).coerceAtLeast(1)
