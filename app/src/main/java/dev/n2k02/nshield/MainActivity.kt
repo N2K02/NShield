@@ -322,27 +322,19 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             HomeHeading("Live traffic")
-                            Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
-                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                                        HomeTrafficMetric("Download",Icons.Rounded.ArrowDownward,rates?.first,Modifier.weight(1f))
-                                        HomeTrafficMetric("Upload",Icons.Rounded.ArrowUpward,rates?.second,Modifier.weight(1f))
-                                    }
-                                    Text("Observed device traffic · not a bandwidth test",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+                            HomeTrafficCard(rates)
                             HomeHeading("Connections")
                             if(mobileSingle){
                                 LinkTile("Mobile data (4G/5G)",Icons.Rounded.SignalCellularAlt,shownMobile,0.0,0,Modifier.fillMaxWidth(),shownMt,true)
                             }else if(wifiSingle){
                                 LinkTile("Wi-Fi",Icons.Rounded.Wifi,shownWifi,0.0,0,Modifier.fillMaxWidth(),shownWt,true)
                             }else BoxWithConstraints(Modifier.fillMaxWidth()){
-                                if(maxWidth<340.dp||LocalDensity.current.fontScale>1.2f)Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                if(!HomeCardLayout.sideBySide(maxWidth.value,LocalDensity.current.fontScale))Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
                                     LinkTile("Wi-Fi",Icons.Rounded.Wifi,shownWifi,0.0,0,Modifier.fillMaxWidth(),shownWt,true)
                                     LinkTile("Mobile data",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.fillMaxWidth(),mt,true)
-                                }else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                    LinkTile("Wi-Fi",Icons.Rounded.Wifi,shownWifi,0.0,0,Modifier.weight(1f),shownWt,true)
-                                    LinkTile("Mobile data",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.weight(1f),mt,true)
+                                }else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    LinkTile("Wi-Fi",Icons.Rounded.Wifi,shownWifi,0.0,0,Modifier.weight(1f).fillMaxHeight(),shownWt,true)
+                                    LinkTile("Mobile data",Icons.Rounded.SignalCellularAlt,mobile,0.0,0,Modifier.weight(1f).fillMaxHeight(),mt,true)
                                 }
                             }
                             HomeHeading("Features")

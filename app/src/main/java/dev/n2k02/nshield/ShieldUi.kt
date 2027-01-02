@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,14 +64,44 @@ internal fun HomeHeading(text:String){
     Text(text,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
 }
 
+internal object HomeCardLayout {
+    fun sideBySide(widthDp:Float,fontScale:Float)=widthDp>=340f&&fontScale<=1.2f
+}
+
 @Composable
 internal fun HomeTrafficMetric(label:String,icon:ImageVector,rate:Double?,modifier:Modifier=Modifier){
-    Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+    Column(modifier,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally)){
             Icon(icon,null,modifier=Modifier.size(18.dp),tint=MaterialTheme.colorScheme.primary)
             Text(label,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(rate?.let{TrafficMetrics.speed(it)}?:"— Mbps",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+        Text(rate?.let{TrafficMetrics.speed(it)}?:"— Mbps",Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+    }
+}
+
+@Composable
+internal fun HomeTrafficCard(rates:Pair<Double,Double>?,modifier:Modifier=Modifier){
+    Card(modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=16.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                if(HomeCardLayout.sideBySide(maxWidth.value+24f,LocalDensity.current.fontScale)){
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically){
+                        HomeTrafficMetric("Download",Icons.Rounded.ArrowDownward,rates?.first,Modifier.weight(1f).padding(horizontal=4.dp))
+                        VerticalDivider(Modifier.fillMaxHeight().padding(vertical=4.dp),color=MaterialTheme.colorScheme.outlineVariant)
+                        HomeTrafficMetric("Upload",Icons.Rounded.ArrowUpward,rates?.second,Modifier.weight(1f).padding(horizontal=4.dp))
+                    }
+                }else{
+                    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        HomeTrafficMetric("Download",Icons.Rounded.ArrowDownward,rates?.first,Modifier.fillMaxWidth())
+                        HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+                        HomeTrafficMetric("Upload",Icons.Rounded.ArrowUpward,rates?.second,Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            Text("Observed device traffic · not a bandwidth test",Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodySmall,
+                color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
+        }
     }
 }
 
@@ -94,19 +125,22 @@ internal fun SettingsGroup(title:String?=null,content:@Composable ColumnScope.()
 internal fun LinkTile(title:String,icon:ImageVector,ready:Boolean,rate:Double,bytes:Long,modifier:Modifier=Modifier,nativeTraffic:InterfaceTraffic?=null,nativeMode:Boolean=false){
     Card(modifier=modifier,shape=RoundedCornerShape(24.dp),
         colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHigh)){
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                Icon(icon,null,tint=if(ready)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.size(20.dp))
-                Text(title,style=MaterialTheme.typography.titleSmall)
-            }
-            Text(if(ready)"Available" else "Not acquired",style=MaterialTheme.typography.labelMedium,
-                color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if(nativeMode&&nativeTraffic==null)"—" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps else rate),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
-            if(nativeMode&&nativeTraffic!=null){
-                Text("Download",style=MaterialTheme.typography.labelSmall)
-                Text("↑ "+TrafficMetrics.speed(nativeTraffic.upMbps),style=MaterialTheme.typography.bodySmall)
-                Text(TrafficMetrics.bytes(nativeTraffic.totalBytes)+" observed",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            }else Text(if(nativeMode)"Interface data unavailable" else TrafficMetrics.bytes(bytes)+" forwarded",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=14.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
+            Icon(icon,null,tint=if(ready)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.size(24.dp))
+            Text(title,Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+            Text(if(ready)"Available" else "Not acquired",Modifier.fillMaxWidth(),style=MaterialTheme.typography.labelMedium,
+                color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
+            Spacer(Modifier.height(3.dp))
+            Text(if(nativeMode&&nativeTraffic==null)"— Mbps" else TrafficMetrics.speed(if(nativeMode)nativeTraffic!!.downMbps else rate),
+                Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+            Text("Download",style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.Center)
+            HorizontalDivider(Modifier.padding(vertical=3.dp),color=MaterialTheme.colorScheme.outlineVariant)
+            if(nativeMode){
+                Text("↑ "+(nativeTraffic?.let{TrafficMetrics.speed(it.upMbps)}?:"— Mbps"),Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodySmall,textAlign=TextAlign.Center)
+                Text(nativeTraffic?.let{TrafficMetrics.bytes(it.totalBytes)+" observed"}?:"Traffic unavailable",
+                    Modifier.fillMaxWidth(),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
+            }else Text(TrafficMetrics.bytes(bytes)+" forwarded",Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=TextAlign.Center)
         }
     }
 }
