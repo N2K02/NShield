@@ -1,0 +1,282 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, one decimal place (e.g. 2.0). Leave empty to add 0.1 to the last release.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# Serialize signed builds and let the running release finish; newer pending commits may replace older pending runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || 'main' }}
+  cancel-in-progress: false
+
+env:
+  APP: NShield
+  BUILD_COMMIT: ${{ github.sha }}
+
+jobs:
+  build:
+    # Dependabot uses read-only validation, never the signed release lane.
+    if: >-
+      github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      !startsWith(github.event.pull_request.head.ref, 'dependabot/')
+    permissions:
+      contents: write
+      packages: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0   # full history + tags, for the version number and release notes
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.9.4'
+      - name: Check repository signing secret and stable dispatch
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          test -n "$SIGNING_PASSPHRASE" || { echo "::error::Missing SIGNING_PASSPHRASE"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Stable manual release must run on main"
+            exit 1
+          fi
+      - name: Read pinned NetworkCore commit
+        id: core
+        run: echo "rev=$(cat networkcore.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: N2K02/n2k02NetworkCore
+          ref: ${{ steps.core.outputs.rev }}
+          path: networkcore
+          token: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Install pinned Android SDK and NDK
+        run: bash scripts/install-android-sdk.sh
+      - name: Build and test Rust engine
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup target add --toolchain 1.91.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          bash scripts/build-native.sh
+
+      - name: Configure APK build channel
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            echo "BUILD_VARIANT=Debug" >> "$GITHUB_ENV"
+            echo "APK_INPUT=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_VARIANT=Release" >> "$GITHUB_ENV"
+            echo "APK_INPUT=app/build/outputs/apk/release/app-release-unsigned.apk" >> "$GITHUB_ENV"
+          fi
+
+      - name: Test public version resolution
+        run: bash .github/scripts/test-public-version.sh
+
+      - name: Work out version and release notes
+        env:
+          REQUESTED: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Last release tag like v1.3 (one decimal place).
+          # Preserve the highest installed release lineage from source or public distribution.
+          local_last=$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+[.][0-9]$' | sort -V | tail -1 || true)
+          # Enumerate all public tag refs; shared releases?per_page=100 misses older app tags.
+          public_last=$(bash .github/scripts/latest-public-version.sh nshield)
+          last=$(printf '%s\n%s\n' "$local_last" "$public_last" | sort -V | tail -1)
+          if [ -n "$REQUESTED" ]; then
+            echo "$REQUESTED" | grep -Eq '^[0-9]+\.[0-9]$' || { echo "::error::Version must look like 1.0"; exit 1; }
+            ver="$REQUESTED"
+          elif [ -z "$last" ]; then
+            ver="1.0"
+          else
+            t=${last#v}; n=$(( ${t%.*} * 10 + ${t#*.} + 1 ))   # add 0.1
+            ver="$(( n / 10 )).$(( n % 10 ))"
+          fi
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ -n "$last" ]; then
+            max=$(printf '%s\n%s\n' "$last" "v$ver" | sort -V | tail -1)
+            if [ "$max" != "v$ver" ] || [ "$last" = "v$ver" ]; then
+              echo "::error::Release v$ver must advance past $last"; exit 1
+            fi
+          fi
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
+          VERSION_CODE=$(python3 .github/scripts/version_code.py "$GITHUB_REPOSITORY" "$GITHUB_RUN_NUMBER")
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            echo "VERSION_SUFFIX=-experimental.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          else
+            echo "VERSION_SUFFIX=" >> "$GITHUB_ENV"
+          fi
+          echo "Version: $ver (previous: ${last:-none})"
+
+          # Curated net changes, selected per release channel.
+          prev=""
+          if [ -n "$last" ] && git rev-parse -q --verify "refs/tags/$last" >/dev/null; then prev="$last"; fi
+          [ -n "$prev" ] || prev=$(git tag -l 'build-*' | sort -V | tail -1 || true)
+          channel=Stable
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then channel=Experimental; fi
+          changes=$(python3 .github/scripts/release_notes.py RELEASE_NOTES.md "$channel")
+          {
+            echo "## $APP $ver"
+            echo "Version code: $VERSION_CODE"
+            echo
+            echo "### What's new"
+            echo "$changes"
+            echo
+            echo "### Install"
+            echo "Download the APK below and install it on your phone."
+            echo
+            echo "_Built from \`${BUILD_COMMIT::7}\`${prev:+ · changes since \`$prev\`}_"
+          } > release-notes.md
+          cat release-notes.md
+
+
+      - name: Use next-stable experimental naming
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/experimental_naming.py --self-test
+          python3 .github/scripts/experimental_naming.py "$GITHUB_REPOSITORY" "$APP" "$GITHUB_RUN_NUMBER" "$PR_NUMBER"
+      - name: Label experimental release notes
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ -f release-notes.md ]; then
+            sed -i "1s|^## .*|## $EXPERIMENTAL_TITLE|" release-notes.md
+            printf '\nExperimental sequence: %s\n' "$EXPERIMENTAL_NUMBER" >> release-notes.md
+          fi
+      - name: Build APK
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
+          N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN || github.token }}
+          N2K02_PACKAGES_USER: ${{ secrets.N2K02_PACKAGES_TOKEN && 'N2K02' || github.actor }}
+        run: |
+          echo "Android SDK: ${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          set -o pipefail
+          gradle --no-daemon testDebugUnitTest lintDebug assemble$BUILD_VARIANT assembleRelease -PuseN2K02Libraries=true -PappVersion="$VERSION" -PappVersionCode="$VERSION_CODE" -PappVersionSuffix="$VERSION_SUFFIX" 2>&1 | tee build.log || {
+            report=app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+            if [ -f "$report" ]; then grep -E -A3 'Error:' "$report" | head -120 || true; fi
+            # One annotation with the full error text (GitHub caps annotations per step at 10).
+            msg=$(grep -E '^e: |error:|What went wrong|Dependency .* requires|compileSdk|Android Gradle plugin' -A3 build.log | head -80 | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=Build failed::$msg"
+            exit 1
+          }
+          # Sign with the app's private key. It is stored encrypted in signing/keys.tar.enc and
+          # unlocked with the SIGNING_PASSPHRASE repository secret, only for this step.
+          # Key rotation: Android 9+ moves from the old (public test) key to the private key with
+          # a signed proof, so installed apps keep updating without reinstalling; the old key
+          # can no longer push updates there.
+          if [ -z "$SIGNING_PASSPHRASE" ]; then
+            echo "::error title=Missing signing secret::Add the SIGNING_PASSPHRASE secret: repo Settings > Secrets and variables > Actions > New repository secret"
+            exit 1
+          fi
+          K=$(mktemp -d); chmod 700 "$K"
+          trap 'rm -rf "$K"' EXIT
+          # Shared encrypted signing material is pinned to the MRadio/AAYouTube blob.
+          ENC="$RUNNER_TEMP/nshield-keys.tar.enc"
+          curl --fail --location --silent --show-error --retry 3 --output "$ENC" "https://raw.githubusercontent.com/N2K02/MRadio/76f1a4fbc136f4f4579c23b6e4fe4eaa64e0226c/signing/keys.tar.enc"
+          test "$(git hash-object "$ENC")" = "5203c1095062ad22099f76d319605ae5b79c0720" || { echo "::error::Signing bundle hash mismatch"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC" -pass env:SIGNING_PASSPHRASE | tar -xf - -C "$K"
+          rm -f "$ENC"
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
+          export RP=$(cat "$K/release.pass") OP=android
+          "$BT/apksigner" rotate --out "$K/lineage" \
+            --old-signer --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --new-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP
+          # GitHub turns spaces in download names into dots, so the file is "<App>-<version>.apk".
+          "$BT/apksigner" sign \
+            --ks "$K/old.keystore" --ks-pass env:OP --ks-key-alias androiddebugkey --key-pass env:OP \
+            --next-signer --ks "$K/release.p12" --ks-pass env:RP --ks-key-alias release --key-pass env:RP \
+            --lineage "$K/lineage" --rotation-min-sdk-version 28 \
+            --out "${APK_NAME:-$APP-$VERSION}.apk" $APK_INPUT
+          rm -rf "$K"
+          "$BT/zipalign" -c -P 16 4 "${APK_NAME:-$APP-$VERSION}.apk"
+          "$BT/apksigner" verify --print-certs "${APK_NAME:-$APP-$VERSION}.apk" | grep -E "Signer.*(DN|SHA-256 digest)"
+
+      - name: Check signed APK contents and metadata
+        run: |
+          set -euo pipefail
+          APK="${APK_NAME:-$APP-$VERSION}.apk"
+          BT=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging "$APK" > "$RUNNER_TEMP/nshield-badging.txt"
+          python3 .github/scripts/verify-apk.py "$APK" "$RUNNER_TEMP/nshield-badging.txt" "$VERSION$VERSION_SUFFIX" "$VERSION_CODE"
+          "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/nshield-manifest.txt"
+          python3 .github/scripts/verify-shared-apk.py "$APK" "$RUNNER_TEMP/nshield-manifest.txt"
+      - name: Upload APK (workflow artifact)
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.APK_NAME || format('{0}-{1}', env.APP, env.VERSION) }}
+          path: ${{ env.APK_NAME || format('{0}-{1}', env.APP, env.VERSION) }}.apk
+          if-no-files-found: error
+
+      - name: Publish APK as a release (easy phone download)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ env.BUILD_COMMIT }}
+          name: ${{ env.APP }} ${{ env.VERSION }}
+          body_path: release-notes.md
+          files: ${{ env.APP }}-${{ env.VERSION }}.apk
+          make_latest: true
+
+      - name: Publish signed experimental APK to source PR release
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          TAG="experimental-pr-$PR_NUMBER-run-$GITHUB_RUN_NUMBER"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Experimental release $TAG already exists (workflow rerun); updating its APK."
+            gh release upload "$TAG" "${APK_NAME:-$APP-$VERSION}.apk" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${APK_NAME:-$APP-$VERSION}.apk" \
+              --repo "$GITHUB_REPOSITORY" --target "$PR_HEAD_SHA" \
+              --title "$EXPERIMENTAL_TITLE" \
+              --notes-file release-notes.md --prerelease --latest=false
+          fi
+
+      - name: Verify published APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            tag="experimental-pr-$PR_NUMBER-run-$GITHUB_RUN_NUMBER"
+            channel=experimental
+          else
+            tag="v$VERSION"
+            channel=stable
+          fi
+          apk="${APK_NAME:-$APP-$VERSION}.apk"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/nshield-release.json"
+          python3 .github/scripts/verify-apk.py --published "$apk" "$RUNNER_TEMP/nshield-release.json" "$channel" "$VERSION_CODE"
+          printf '### Signed APK published\n[Download %s](https://github.com/%s/releases/download/%s/%s)\n' "$apk" "$GITHUB_REPOSITORY" "$tag" "$apk" >> "$GITHUB_STEP_SUMMARY"

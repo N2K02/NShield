@@ -1,0 +1,40 @@
+name: Guard shared updater compatibility
+
+on: [pull_request, push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  updater-version:
+    name: Require n2k02updater 0.1.19+
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify pinned updater and Gradle build gate
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          build = Path("app/build.gradle.kts")
+          if not build.is_file():
+              raise SystemExit("::error::Missing app/build.gradle.kts")
+          source = build.read_text()
+          if 'tasks.register("verifySharedUpdaterVersion")' not in source or 'dependsOn(verifySharedUpdaterVersion)' not in source:
+              raise SystemExit("::error::Android preBuild/check must depend on verifySharedUpdaterVersion")
+
+          expected = {
+              "theme": ("0.1.0-exp-bbf520932885", "dcb9757972cdc9c35683446157456371b9269a3ceb307e1c4f830e2b3878b812"),
+              "updater": ("0.1.0-exp-11a68d0c2f74", "163ef0ec28efa79f458cea2901d2da613fb25ce2d61aad7d2fc956963621f698"),
+              "networkcore": ("0.1.0-exp-0da0bf8b156e", "274d5549e4918b3be87618b368bcd51a68c9b189e5e4a87ead7b5eaf1c52bcb7"),
+          }
+          for name, (version, digest) in expected.items():
+              assert f'val {name}Version = "{version}"' in source, f"Missing immutable {name} pin"
+              assert f'"{name}" to "{digest}"' in source, f"Missing {name} AAR hash"
+              assert f'strictly({name}Version)' in source
+              assert f'dev.n2k02:{name}:${name}Version' in source
+          assert 'resolutionStrategy.force' in source and 'detachedConfiguration' in source and 'SHA-256' in source
+          print("Strict exact shared versions and original AAR integrity gates present.")
+          PY

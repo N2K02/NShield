@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6" type="baseline">
+    <!-- Exactly the pinned optional updater notification method checks actual
+         POST_NOTIFICATIONS permission before notify and returns false when denied.
+         NShield deliberately excludes that permission; in-app notices remain.
+         Remove this one external false positive when lint recognizes its guard. -->
+    <issue
+        id="NotificationPermission"
+        message="When targeting Android 13 or higher, posting a permission requires holding the POST_NOTIFICATIONS permission (usage from dev.n2k02.updater.AutoUpdateNotification)">
+        <location file="src/main/AndroidManifest.xml"/>
+    </issue>
+</issues>
