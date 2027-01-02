@@ -89,7 +89,7 @@ internal object ParallelLinkProbe{
     suspend fun run(context:Context,automatic:Boolean=false,expectedWifi:Network?=null,expectedMobile:Network?=null,
                     sessionAllowed:()->Boolean={true}):LinkCalibration?{
         if(!lock.tryLock())return null
-        generation.incrementAndGet()
+        var probeStarted=false
         try{
             return withContext(Dispatchers.IO){
                 val cm=context.getSystemService(ConnectivityManager::class.java)
@@ -114,6 +114,7 @@ internal object ParallelLinkProbe{
                     automaticStatus.value="Automatically measuring both links"
                     ShieldState.log("Auto calibration started: missing directional capacity; max 8.5 MiB payload")
                 }
+                generation.incrementAndGet();probeStarted=true
                 val a=transfer(w,PAYLOAD,::unchanged)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
                 val b=transfer(m,PAYLOAD,::unchanged)?:return@withContext null
@@ -145,7 +146,8 @@ internal object ParallelLinkProbe{
             }
         }finally{
             if(automatic&&automaticStatus.value=="Automatically measuring both links")automaticStatus.value="Calibration interrupted or incomplete; retry after cooldown"
-            generation.incrementAndGet();lock.unlock()
+            if(probeStarted)generation.incrementAndGet()
+            lock.unlock()
         }
     }
     /** Explicit single-link comparison of equal payloads; 4 MiB total, no
@@ -215,9 +217,12 @@ internal object ParallelLinkProbe{
             val buffer=ByteArray(8192)
             c.outputStream.use{out->
                 var sent=0L
+                var lastGuard=start-500
                 while(sent<UPLOAD_PAYLOAD){
                     currentCoroutineContext().ensureActive()
-                    if(!allowed()||SystemClock.elapsedRealtime()-start>15_000)return null
+                    val now=SystemClock.elapsedRealtime()
+                    if(now-start>15_000)return null
+                    if(now-lastGuard>=500){if(!allowed())return null;lastGuard=now}
                     val len=minOf(buffer.size.toLong(),UPLOAD_PAYLOAD-sent).toInt()
                     out.write(buffer,0,len);sent+=len
                 }

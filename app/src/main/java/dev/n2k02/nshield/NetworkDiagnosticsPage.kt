@@ -87,7 +87,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
             }
         }else Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Text("Automatic link calibration",style=MaterialTheme.typography.titleMedium)
+                Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
                 Text(autoCalibration,style=MaterialTheme.typography.bodyMedium)
                 Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 8.5 MiB payload each, up to 6 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(enabled=active&&wifiReady&&mobileReady&&!testing&&!busy,onClick={

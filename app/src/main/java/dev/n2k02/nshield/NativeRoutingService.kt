@@ -399,7 +399,8 @@ class NativeRoutingService:Service(){
             // Probe only when demand is available and passive evidence is insufficient.
             val capacity=AdaptiveLivePolicy.evidence(w.network,m.network,demand.epoch,at)
             val missing=capacity==null||capacity[7]!=1L||capacity[16]!=1L
-            if(missing&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)){
+            if(missing&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)&&
+                withContext(Dispatchers.IO){routing.journalMatches()}){
                 val result=ParallelLinkProbe.run(this@NativeRoutingService,automatic=true,expectedWifi=w.network,expectedMobile=m.network,
                     sessionAllowed={
                         ShieldRun.enabled.value&&PrivilegeAudit.authorized()&&routing.permitted&&
