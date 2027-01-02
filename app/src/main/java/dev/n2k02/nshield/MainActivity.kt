@@ -147,9 +147,9 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(page,refresh){
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
-                permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
+                permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity,includeGrants=page=="Network diagnostics")}
                 if(page=="Shizuku"||page=="Network diagnostics")while(true){
-                    delay(3000);permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity)}
+                    delay(15_000);permission=withContext(Dispatchers.IO){PrivilegeAudit.snapshot(this@MainActivity,includeGrants=page=="Network diagnostics")}
                 }
             }
         }
@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     val meter=WifiOnlyMeter(singleLink==SingleLink.MOBILE)
                     try{while(true){
                         wifiOnlyReading=withContext(Dispatchers.IO){meter.read(this@MainActivity)}
-                        delay(1500)
+                        delay(if(desiredEnabled)1500 else 5000)
                     }}finally{wifiOnlyReading=null}
                 }
             }
@@ -287,6 +287,14 @@ class MainActivity : ComponentActivity() {
                                         StatusPill(if(ready)"Shizuku ready" else "Shizuku setup",ready)
                                         Spacer(Modifier.weight(1f))
                                         if(!ready&&!single)TextButton(onClick={page="Shizuku"},enabled=!busy){Text("Set up")}
+                                    }
+                                    if(!single&&permission?.usageGranted==false){
+                                        Text("Usage Access is required to protect foreground apps before routing changes.",
+                                            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        OutlinedButton(onClick={
+                                            val opened=runCatching{startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))}.isSuccess
+                                            if(!opened)page="Shizuku"
+                                        },enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Allow Usage Access")}
                                     }
                                     if(!desiredEnabled&&needsStop){
                                         OutlinedButton(onClick={stop()},enabled=!changing,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){

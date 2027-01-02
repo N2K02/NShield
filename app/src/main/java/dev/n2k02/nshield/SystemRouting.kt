@@ -46,7 +46,7 @@ object PrivilegeAudit {
         "android.permission.NETWORK_STACK","android.permission.DUMP","android.permission.NETWORK_FACTORY",
         "android.permission.MANAGE_TEST_NETWORKS","android.permission.CREATE_APP_SPECIFIC_NETWORK")
     fun authorized():Boolean=runCatching{Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED}.getOrDefault(false)
-    internal fun snapshot(c:Context):PrivilegeState {
+    internal fun snapshot(c:Context,includeGrants:Boolean=false):PrivilegeState {
         val connection=runCatching{
             when{
                 !Shizuku.pingBinder()->ShellConnection.OFFLINE
@@ -55,7 +55,11 @@ object PrivilegeAudit {
                 else->ShellConnection.AUTHORIZED
             }
         }.getOrDefault(ShellConnection.OFFLINE)
-        val grants=if(connection==ShellConnection.AUTHORIZED) names.map{p->
+        // Home/setup only need the secure-settings grant; detailed diagnostics
+        // explicitly request the remaining shell permission probes.
+        val writeGranted=canWrite(c)
+        val requested=if(includeGrants)names else if(!writeGranted)listOf(WRITE) else emptyList()
+        val grants=if(connection==ShellConnection.AUTHORIZED) requested.map{p->
             val result=runCatching{Shizuku.checkRemotePermission(p)}.getOrNull()
             ShellGrant(p.substringAfterLast('.'),when(result){
                 PackageManager.PERMISSION_GRANTED->true
@@ -63,7 +67,7 @@ object PrivilegeAudit {
                 else->null
             })
         }else emptyList()
-        return PrivilegeState(connection,canWrite(c),Build.VERSION.SDK_INT>=33&&Process.myUid() in 10000..19999,grants,UsageDemand.allowed(c))
+        return PrivilegeState(connection,writeGranted,Build.VERSION.SDK_INT>=33&&Process.myUid() in 10000..19999,grants,UsageDemand.allowed(c))
     }
     fun request(){if(Shizuku.pingBinder()&&Shizuku.getUid()==2000&&!authorized())Shizuku.requestPermission(710)}
     fun canWrite(c:Context)=c.checkSelfPermission(WRITE)==PackageManager.PERMISSION_GRANTED

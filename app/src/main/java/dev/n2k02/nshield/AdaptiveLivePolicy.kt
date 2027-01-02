@@ -11,7 +11,10 @@ import android.os.PowerManager
 internal object AdaptiveLivePolicy{
     fun communicationClear(c:Context)=runCatching{c.getSystemService(AudioManager::class.java)?.mode==AudioManager.MODE_NORMAL}.getOrDefault(false)
     fun permitted(c:Context,wifi:Network,mobile:Network):Boolean=blocker(c,wifi,mobile)==RoutingBlocker.NONE
-    fun blocker(c:Context,wifi:Network?,mobile:Network?):RoutingBlocker=runCatching{
+    // Before acquiring a mobile lease, validate all policy and the default Wi-Fi,
+    // but do not require the not-yet-requested cellular network to be visible.
+    fun startupBlocker(c:Context,wifi:Network?):RoutingBlocker=blocker(c,wifi,null,requireMobile=false)
+    fun blocker(c:Context,wifi:Network?,mobile:Network?,requireMobile:Boolean=true):RoutingBlocker=runCatching{
         val pm=c.getSystemService(PowerManager::class.java)?:return RoutingBlocker.UNKNOWN
         val cm=c.getSystemService(ConnectivityManager::class.java)?:return RoutingBlocker.UNKNOWN
         val w=wifi?.let{cm.getNetworkCapabilities(it)}
@@ -23,6 +26,8 @@ internal object AdaptiveLivePolicy{
             communicationClear=communicationClear(c),
             cellularReady=CellularAvailability.read(c).dualEligible,
             dataSaver=cm.restrictBackgroundStatus==ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            usageAllowed=UsageDemand.allowed(c),
+            requireMobile=requireMobile,
             wifiReady=w?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true&&w.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&w.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
             mobileReady=m?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true&&m.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&m.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         )
@@ -50,21 +55,24 @@ internal enum class RoutingBlocker(val detail:String){
     COMMUNICATION("Active or unverified communication protected; normal routing retained"),
     CELLULAR("Mobile data unavailable or unverified; normal routing retained"),
     DATA_SAVER("Data Saver is enabled; normal routing retained"),
+    USAGE_ACCESS("Usage Access required; normal routing retained"),
     WIFI("Validated Wi-Fi unavailable; normal routing retained"),
     MOBILE("Validated mobile link unavailable; normal routing retained"),
     UNKNOWN("Device policy could not be verified; normal routing retained");
     companion object{
         fun evaluate(enabled:Boolean=true,powerSave:Boolean=false,severeThermal:Boolean=false,
                      communicationClear:Boolean=true,cellularReady:Boolean=true,dataSaver:Boolean=false,
-                     wifiReady:Boolean=true,mobileReady:Boolean=true):RoutingBlocker=when{
+                     wifiReady:Boolean=true,mobileReady:Boolean=true,
+                     usageAllowed:Boolean=true,requireMobile:Boolean=true):RoutingBlocker=when{
             !enabled->DISABLED
             powerSave->BATTERY_SAVER
             severeThermal->THERMAL
             !communicationClear->COMMUNICATION
             !cellularReady->CELLULAR
             dataSaver->DATA_SAVER
+            !usageAllowed->USAGE_ACCESS
             !wifiReady->WIFI
-            !mobileReady->MOBILE
+            requireMobile&&!mobileReady->MOBILE
             else->NONE
         }
     }

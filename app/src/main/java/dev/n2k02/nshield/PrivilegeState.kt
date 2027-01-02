@@ -20,7 +20,7 @@ internal data class PrivilegeState(val connection:ShellConnection,val writeGrant
         SetupAction.AUTHORIZE->"Authorization required"
         SetupAction.GRANT->"One permission required"
         SetupAction.GRANT_UNAVAILABLE->"Permission unavailable"
-        SetupAction.READY->"System accelerator ready"
+        SetupAction.READY->if(usageGranted)"System accelerator ready" else "Usage Access required"
     }
     val detail get()=when(action){
         SetupAction.UNAVAILABLE->"Requires Android 13 or newer and a supported primary-user ADB shell."

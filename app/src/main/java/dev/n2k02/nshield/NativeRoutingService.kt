@@ -22,6 +22,7 @@ class NativeRoutingService:Service(){
     private var job:Job?=null
     private var alive=false
     private var ownJournal=false
+    private var stopReason:String?=null
     private var admissionToken:Long?=null
     private lateinit var routing:SystemRouting
     private val death=Shizuku.OnBinderDeadListener{handler.post{if(alive){ShieldState.notice.value="Shizuku disconnected; restoring routing";job?.cancel()}}}
@@ -68,8 +69,7 @@ class NativeRoutingService:Service(){
             }
             check(Build.VERSION.SDK_INT>=33&&routing.permitted&&PrivilegeAudit.authorized())
             check(ShieldRun.enabled.value&&ShieldState.status.value=="Starting native routing")
-            check(NativeCore.available&&NativeCore.startPlanningWorker()){ "Rust planning worker unavailable" }
-            ShieldState.log("Rust local planning server started")
+            check(NativeCore.available){ "Rust planning worker unavailable" }
             alive=true;ShieldState.nativeActive.value=true
             ShieldState.wifiReady.value=false;ShieldState.mobileReady.value=false
             ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
@@ -195,6 +195,11 @@ class NativeRoutingService:Service(){
             ShieldState.wifiHealth.value=healthy.first;ShieldState.mobileHealth.value=healthy.second
             if(!(healthy.first.reachable&&healthy.second.reachable&&defaultWifi()&&valid(wifi)?.network==wifiBefore&&valid(mobile)?.network==mobileBefore))throw NetworkInterrupted("Physical internet check failed; no routing changes made")
             ShieldState.internetHealth.value="Both physical links reachable"
+            // Do not retain a Rust worker during network acquisition or policy waits.
+            val blocker=withContext(Dispatchers.IO){AdaptiveLivePolicy.blocker(this@NativeRoutingService,wifiBefore,mobileBefore)}
+            if(blocker!=RoutingBlocker.NONE){stopReason=blocker.detail;error(blocker.detail)}
+            check(NativeCore.startPlanningWorker()){ "Rust planning worker unavailable" }
+            ShieldState.log("Rust local planning server started")
             val nativeBinding=withContext(Dispatchers.IO){
                 NativeCore.probeSocketBinding(wifiBefore.networkHandle) to NativeCore.probeSocketBinding(mobileBefore.networkHandle)
             }
@@ -209,6 +214,7 @@ class NativeRoutingService:Service(){
                 else "Existing policy requires restore."
             }
             ShieldState.log(result)
+            if(!ownJournal)stopReason=result
             check(ownJournal&&routing.journalMatches()){result}
             // AOSP dumpsys exposes the framework's aggregate per-UID preference.
             // This is diagnostic only: never assume an OEM dump format is supported.
@@ -357,8 +363,11 @@ class NativeRoutingService:Service(){
         private var invalidObservation=false
         private var invalidated=false
         private fun discard(now:Long){
-            if(!invalidated){meter.reset();invalidated=true}
-            latest=null;observation=TrafficAuditWindow();invalidObservation=false;nextAllocation=now+60_000
+            if(!invalidated){
+                meter.reset();invalidated=true
+                latest=null;observation=TrafficAuditWindow();invalidObservation=false
+            }
+            nextAllocation=now+60_000
         }
         suspend fun evaluate(w:Link?,m:Link?,now:Long,interactive:Boolean,both:Boolean,healthy:Boolean,
                              audited:Boolean,excluded:Set<String>):Pair<Set<Int>,RoutingAuditEvidence>?{
@@ -424,7 +433,7 @@ class NativeRoutingService:Service(){
         ShieldState.frameworkAudit.value=RoutingAuditResult.NOT_CHECKED
         ShieldState.status.value="Stopped"
         admissionToken?.let{ShieldRun.admission.finish(it)};admissionToken=null
-        ShieldRun.stopped(this,::routing.isInitialized&& !routing.pending)
+        ShieldRun.stopped(this,::routing.isInitialized&& !routing.pending,stopReason)
         ShieldState.wifiHealth.value=null;ShieldState.mobileHealth.value=null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
