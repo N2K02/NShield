@@ -14,6 +14,11 @@ internal object AutoCalibrationBudget{
         if(count>=MAX_ATTEMPTS)return null
         return Reservation(start,count+1)
     }
+    /** Do not spend a data-budget attempt if all forecast demand is protected
+     * or a single-app workload cannot benefit from per-UID allocation. */
+    fun hasCandidate(totals:Map<Int,Long>,locked:Set<Int>):Boolean =
+        totals.values.count{it>0}>=2&&totals.any{(uid,bytes)->bytes>0&&uid !in locked}&&
+            totals.values.sumOf{it.coerceAtLeast(0).toDouble()}>=1_048_576.0
     fun needsCalibration(now:Long,nextMove:Long,interactive:Boolean,healthy:Boolean,audited:Boolean)=
         now>=nextMove&&interactive&&healthy&&audited
 }

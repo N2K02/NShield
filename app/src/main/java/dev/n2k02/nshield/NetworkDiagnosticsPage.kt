@@ -107,7 +107,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
                     Text("Wi-Fi only: "+rate(r.wifiSolo.kbps))
                     Text("Mobile only: "+rate(r.mobileSolo.kbps))
                     Text("Parallel combined: "+rate(r.parallel.combinedKbps),style=MaterialTheme.typography.titleLarge)
-                    Text("Parallel Wi-Fi "+rate(r.parallel.wifi.kbps)+" / mobile "+rate(r.parallel.mobile.kbps),style=MaterialTheme.typography.bodySmall)
+                    Text("Shared-window contribution: Wi-Fi "+rate(r.parallel.wifiContributionKbps)+" / mobile "+rate(r.parallel.mobileContributionKbps),style=MaterialTheme.typography.bodySmall)
                     val best=maxOf(r.wifiSolo.kbps,r.mobileSolo.kbps)
                     val gain=if(best>0)(r.parallel.combinedKbps.toDouble()/best-1)*100 else 0.0
                     Text(String.format(java.util.Locale.ROOT,"Measured change vs fastest solo link: %+.1f%%",gain),style=MaterialTheme.typography.bodyMedium)

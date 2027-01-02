@@ -397,6 +397,14 @@ class NativeRoutingService:Service(){
             if(demand==null||at<nextMove)return null
             // The Rust adaptive allocator requires both directional capacities.
             // Probe only when demand is available and passive evidence is insufficient.
+            val foreground=withContext(Dispatchers.IO){UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())}
+            if(foreground==null){ShieldState.allocationStatus.value="Waiting for foreground evidence";return null}
+            val fixed=ShieldState.routePlan.value?.apps?.filter{it.preference==RoutePreference.EXISTING_MOBILE}?.map{it.pkg}?.toSet().orEmpty()
+            val locked=foreground+demand.busy+snapshot.first.filterValues{it in fixed}.keys
+            if(!AutoCalibrationBudget.hasCandidate(demand.predicted.totals(),locked)){
+                ShieldState.allocationStatus.value="Waiting for eligible idle application demand"
+                return null
+            }
             val capacity=AdaptiveLivePolicy.evidence(w.network,m.network,demand.epoch,at)
             val missing=capacity==null||capacity[7]!=1L||capacity[16]!=1L
             if(missing&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)&&
@@ -409,10 +417,12 @@ class NativeRoutingService:Service(){
                     })
                 if(result!=null)ShieldState.log("Auto calibration finished; rechecking allocation with fresh directional evidence")
             }
-            val foreground=withContext(Dispatchers.IO){UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())}
-            if(foreground==null){ShieldState.allocationStatus.value="Waiting for foreground evidence";return null}
+            // Re-read foreground evidence after a possible test; no stale
+            // candidate may be moved merely because it was idle before probing.
+            val latestForeground=withContext(Dispatchers.IO){UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())}
+            if(latestForeground==null){ShieldState.allocationStatus.value="Waiting for foreground evidence";return null}
             if(valid(wifi)?.network!=w.network||valid(mobile)?.network!=m.network||!defaultWifi()){discard(SystemClock.elapsedRealtime());return null}
-            val outcome=withContext(NonCancellable+Dispatchers.IO){if(ShieldRun.enabled.value)routing.rebalance(excluded,w.network,m.network,demand,foreground,snapshot.first,nextMove) else LiveResult.UNCHANGED}
+            val outcome=withContext(NonCancellable+Dispatchers.IO){if(ShieldRun.enabled.value)routing.rebalance(excluded,w.network,m.network,demand,foreground+latestForeground,snapshot.first,nextMove) else LiveResult.UNCHANGED}
             if(outcome==LiveResult.UNSAFE)error("Live allocation policy verification failed; restoring original routing")
             if(outcome!=LiveResult.APPLIED){ShieldState.log("Live allocation: "+ShieldState.allocationStatus.value);return null}
             ShieldState.allocationStatus.value="Allocation updated";nextMove=SystemClock.elapsedRealtime()+300_000

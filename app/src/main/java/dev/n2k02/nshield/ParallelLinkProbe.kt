@@ -17,6 +17,10 @@ internal data class TransferReading(val bytes:Long,val elapsedMs:Long,val readSt
 }
 internal data class ParallelReading(val wifi:TransferReading,val mobile:TransferReading,val elapsedMs:Long){
     val combinedKbps:Int get()=TransferReading(wifi.bytes+mobile.bytes,elapsedMs).kbps
+    // Both contributions use the entire parallel phase, including waiting for
+    // the other link. Independently timed rates cannot be added.
+    val wifiContributionKbps:Int get()=TransferReading(wifi.bytes,elapsedMs).kbps
+    val mobileContributionKbps:Int get()=TransferReading(mobile.bytes,elapsedMs).kbps
     val overlapMs:Long get()=(minOf(wifi.readEndMs,mobile.readEndMs)-maxOf(wifi.readStartMs,mobile.readStartMs)).coerceAtLeast(0)
 }
 internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,val measuredAt:Long,
@@ -36,7 +40,11 @@ internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,va
             parallel.mobile.bytes in 262144..(2*ParallelLinkProbe.PAYLOAD-262144)&&
             parallel.wifi.bytes+parallel.mobile.bytes==2*ParallelLinkProbe.PAYLOAD&&
             parallel.elapsedMs in 1..20_000&&parallel.overlapMs in 1..parallel.elapsedMs
-    fun weights():IntArray?=NativeCore.calibratedWeights(wifiSolo.kbps,mobileSolo.kbps,parallel.wifi.kbps,parallel.mobile.kbps)
+    fun weights():IntArray?=NativeCore.calibratedWeights(wifiSolo.kbps,mobileSolo.kbps,parallel.wifiContributionKbps,parallel.mobileContributionKbps)
+    val parallelGainPercent:Double get(){
+        val best=maxOf(wifiSolo.kbps,mobileSolo.kbps)
+        return if(best>0)(parallel.combinedKbps.toDouble()/best-1)*100 else 0.0
+    }
 }
 internal data class WifiParallelReading(val solo:TransferReading,val first:TransferReading,val second:TransferReading,
     val elapsedMs:Long,val overlapMs:Long,val workers:Int){
@@ -156,6 +164,9 @@ internal object ParallelLinkProbe{
                 if(automatic)automaticStatus.value=if(result.uploadRates()!=null)"Automatic directional calibration measured" else "Download calibration measured; upload evidence unavailable"
                 ShieldState.log("Calibration upload: Wi-Fi="+(upW?.kbps?:0)+" mobile="+(upM?.kbps?:0)+" kbps; own acknowledged HTTPS transfers")
                 ShieldState.log("Parallel calibration: solo Wi-Fi="+a.kbps+" mobile="+b.kbps+" kbps; parallel Wi-Fi="+pw.kbps+" mobile="+pm.kbps+" combined="+result.parallel.combinedKbps+" kbps overlapMs="+result.parallel.overlapMs)
+                ShieldState.log("Calibration shared window: Wi-Fi="+result.parallel.wifiContributionKbps+
+                    " mobile="+result.parallel.mobileContributionKbps+" kbps; gainVsFastestSoloPct="+
+                    String.format(java.util.Locale.ROOT,"%.1f",result.parallelGainPercent))
                 result
             }
         }finally{

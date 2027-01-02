@@ -68,8 +68,9 @@ internal object AdaptiveLivePolicy{
         // Actual measured parallel download goodput and acknowledged upload
         // goodput, not Android advertised rates or fabricated upload estimates.
         if(calibration!=null){
-            floor[0]=maxOf(floor[0],calibration.parallel.wifi.kbps)
-            floor[2]=maxOf(floor[2],calibration.parallel.mobile.kbps)
+            // Fresh concurrent test is the conservative planning reference;
+            // do not inflate it with independent historical bursts.
+            calibration.weights()?.let{floor[0]=it[0];floor[2]=it[1]}
             calibration.uploadRates()?.let{floor[1]=maxOf(floor[1],it[0]);floor[3]=maxOf(floor[3],it[1])}
         }
         return LongArray(18).also{out->for(i in 0..1){val o=i*9
