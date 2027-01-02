@@ -223,7 +223,9 @@ mod protected_directional_tests{
         let ids=[10001,10002,10003];
         // Foreground video is 80% of demand and must remain on Wi-Fi.
         let p=directional_protected(&ids,&[8000,1500,500],&[0;3],&[],&[10001],[100,100,25,25]);
-        assert_eq!(p,vec![10002,10003]);
+        assert_eq!(p,vec![10002]);
+        // Without the foreground load, the older planner picks the lighter app.
+        assert_eq!(directional(&ids[1..],&[1500,500],&[0;2],&[],100,100,25,25),vec![10003]);
     }
     #[test]fn no_forced_mobile_when_offload_worsens_completion(){
         let p=directional_protected(&[10001,10002],&[1000,1000],&[0;2],&[],&[10001],[100,100,1,1]);

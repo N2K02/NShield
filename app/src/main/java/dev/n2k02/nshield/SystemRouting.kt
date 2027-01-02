@@ -150,7 +150,7 @@ class SystemRouting(private val context:Context) {
             val directions=UsageDemand.read(context,byUid.keys)
             val demand=directions?.totals()
             val calibration=ParallelLinkProbe.recent(defaultBefore,mobileNetwork)?.takeIf{
-                android.os.SystemClock.elapsedRealtime()-it.measuredAt in 0..180_000
+                android.os.SystemClock.elapsedRealtime()-it.measuredAt in 0L..180_000L
             }
             val calibrated=calibration?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
             val calibratedUp=calibration?.uploadRates()
