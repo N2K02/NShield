@@ -98,13 +98,27 @@ internal object ParallelLinkProbe{
                 val m=expectedMobile?:mobileNetwork(cm)?:return@withContext null
                 if(w==m||expectedWifi!=null&&w!=expectedWifi)return@withContext null
                 val power=context.getSystemService(PowerManager::class.java)?:return@withContext null
+                val load=if(automatic)CalibrationLoadGuard(context) else null
+                fun loadClear():Boolean {
+                    val reason=load?.check()?:CalibrationLoadBlocker.NONE
+                    if(reason==CalibrationLoadBlocker.NONE)return true
+                    val message="Automatic calibration deferred: "+reason.detail
+                    if(automaticStatus.value!=message){
+                        automaticStatus.value=message
+                        ShieldState.log(message)
+                    }
+                    return false
+                }
                 fun unchanged()=runCatching{
                     sessionAllowed()&&ShieldState.nativeActive.value&&ShieldState.frameworkAudit.value==RoutingAuditResult.CELLULAR&&
                     cm.activeNetwork==w&&valid(cm.getNetworkCapabilities(w),NetworkCapabilities.TRANSPORT_WIFI)&&
                     valid(cm.getNetworkCapabilities(m),NetworkCapabilities.TRANSPORT_CELLULAR)&&
                     AdaptiveLivePolicy.permitted(context,w,m)&&
-                    (!automatic||power.isInteractive&&Build.VERSION.SDK_INT>=29&&power.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE)
+                    (!automatic||power.isInteractive&&Build.VERSION.SDK_INT>=29&&power.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE&&loadClear())
                 }.getOrDefault(false)
+                // Preflight only: no transfer and no budget consumption when load is high.
+                // Scheduler latency is a fallback signal, not a CPU utilization estimate.
+                if(load!=null)load.prepare()
                 if(!unchanged())return@withContext null
                 if(automatic){
                     if(!reserveAutomatic(context)){

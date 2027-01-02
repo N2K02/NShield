@@ -89,7 +89,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
                 Text(autoCalibration,style=MaterialTheme.typography.bodyMedium)
-                Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 8.5 MiB payload each, up to 6 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
+                Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Optional tests wait for CPU and memory pressure to clear and stop if load becomes unsafe. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 8.5 MiB payload each, up to 6 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(enabled=active&&wifiReady&&mobileReady&&!testing&&!busy,onClick={
                     testing=true;result=null;testMessage=""
                     scope.launch{
