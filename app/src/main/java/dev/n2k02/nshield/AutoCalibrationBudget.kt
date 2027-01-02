@@ -22,3 +22,22 @@ internal object AutoCalibrationBudget{
     fun needsCalibration(now:Long,nextMove:Long,interactive:Boolean,healthy:Boolean,audited:Boolean)=
         now>=nextMove&&interactive&&healthy&&audited
 }
+
+// A small session-local guard for optional probe traffic, not a bandwidth cap.
+// Three consecutive high-load seconds, fresh within five seconds, postpone
+// only synthetic transfers. Normal routing and safe allocation are unchanged.
+internal class CalibrationTrafficGuard{
+    private var streakMs=0L
+    private var lastAt:Long?=null
+    fun reset(){streakMs=0;lastAt=null}
+    fun observe(now:Long,paired:PairedTraffic?){
+        val previous=lastAt
+        if(now<0||paired==null||paired.elapsedMs !in 500L..5000L||
+            paired.wifi.rx<0||paired.wifi.tx<0||paired.mobile.rx<0||paired.mobile.tx<0){reset();return}
+        if(previous!=null&&(now<=previous||now-previous>5000))reset()
+        lastAt=now
+        streakMs=if(paired.downMbps>=20.0||paired.upMbps>=3.0)
+            (streakMs+paired.elapsedMs).coerceAtMost(5000L) else 0L
+    }
+    fun busy(now:Long):Boolean=lastAt?.let{now>=it&&now-it<=5000&&streakMs>=3000}==true
+}

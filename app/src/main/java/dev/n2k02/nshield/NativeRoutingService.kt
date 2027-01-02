@@ -367,8 +367,10 @@ class NativeRoutingService:Service(){
         private var latest:LiveDemand?=null
         private var observation=TrafficAuditWindow()
         private var invalidObservation=false
+        private val calibrationTraffic=CalibrationTrafficGuard()
         private var invalidated=false
         private fun discard(now:Long){
+            calibrationTraffic.reset()
             if(!invalidated){
                 meter.reset();invalidated=true
                 latest=null;observation=TrafficAuditWindow();invalidObservation=false
@@ -407,7 +409,15 @@ class NativeRoutingService:Service(){
             }
             val capacity=AdaptiveLivePolicy.evidence(w.network,m.network,demand.epoch,at)
             val missing=capacity==null||capacity[7]!=1L||capacity[16]!=1L
-            if(missing&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)&&
+            val trafficBusy=calibrationTraffic.busy(at)
+            if(missing&&trafficBusy){
+                val reason="Automatic calibration deferred: existing traffic is busy"
+                if(ParallelLinkProbe.automaticStatus.value!=reason){
+                    ParallelLinkProbe.automaticStatus.value=reason
+                    ShieldState.log(reason)
+                }
+            }
+            if(missing&&!trafficBusy&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)&&
                 withContext(Dispatchers.IO){routing.journalMatches()}){
                 val result=ParallelLinkProbe.run(this@NativeRoutingService,automatic=true,expectedWifi=w.network,expectedMobile=m.network,
                     sessionAllowed={
@@ -434,10 +444,12 @@ class NativeRoutingService:Service(){
             if(updated.result!=RoutingAuditResult.CELLULAR)error("Live allocation could not be verified; restoring original routing")
             return expected to updated
         }
-        fun invalidateObservation(){observation=TrafficAuditWindow();invalidObservation=true}
+        fun invalidateObservation(){observation=TrafficAuditWindow();invalidObservation=true;calibrationTraffic.reset()}
         fun observe(w:Link?,m:Link?,paired:PairedTraffic?,verified:Boolean){
+            val valid=verified&&w!=null&&m!=null&&networks==(w.network to m.network)&&paired!=null
+            calibrationTraffic.observe(SystemClock.elapsedRealtime(),if(valid)paired else null)
             if(latest==null)return
-            if(!verified||w==null||m==null||networks!=(w.network to m.network)||paired==null){invalidObservation=true;return}
+            if(!valid){invalidObservation=true;return}
             observation.record(paired)
         }
         suspend fun reportObservation(){
