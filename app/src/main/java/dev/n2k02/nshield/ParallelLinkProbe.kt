@@ -103,7 +103,7 @@ internal object ParallelLinkProbe{
                     cm.activeNetwork==w&&valid(cm.getNetworkCapabilities(w),NetworkCapabilities.TRANSPORT_WIFI)&&
                     valid(cm.getNetworkCapabilities(m),NetworkCapabilities.TRANSPORT_CELLULAR)&&
                     AdaptiveLivePolicy.permitted(context,w,m)&&
-                    (!automatic||power.isInteractive&&power.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE)
+                    (!automatic||power.isInteractive&&Build.VERSION.SDK_INT>=29&&power.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE)
                 }.getOrDefault(false)
                 if(!unchanged())return@withContext null
                 if(automatic){
