@@ -57,6 +57,10 @@ internal object AdaptiveLivePolicy{
             dataSaver=snapshot.dataSaver,
             usageAllowed=snapshot.usageAllowed,
             requireMobile=requireMobile,
+            vpnOrProxy=cm.defaultProxy!=null||cm.allNetworks.any{n->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true
+            }||wifi?.let{cm.getLinkProperties(it)?.let{lp->lp.httpProxy!=null}?:true}==true||
+                mobile?.let{cm.getLinkProperties(it)?.let{lp->lp.httpProxy!=null}?:true}==true,
             wifiReady=w?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true&&w.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&w.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
             mobileReady=m?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true&&m.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&m.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         )
@@ -95,13 +99,15 @@ internal enum class RoutingBlocker(val detail:String){
     USAGE_ACCESS("Usage Access required; normal routing retained"),
     WIFI("Validated Wi-Fi unavailable; normal routing retained"),
     MOBILE("Validated mobile link unavailable; normal routing retained"),
+    VPN_OR_PROXY("Existing VPN or proxy policy protected; normal routing retained"),
     UNKNOWN("Device policy could not be verified; normal routing retained");
     companion object{
         fun evaluate(enabled:Boolean=true,powerSave:Boolean=false,severeThermal:Boolean=false,
                      communicationClear:Boolean=true,cellularReady:Boolean=true,dataSaver:DataSaverState=DataSaverState.OFF,
                      wifiReady:Boolean=true,mobileReady:Boolean=true,
-                     usageAllowed:Boolean=true,requireMobile:Boolean=true):RoutingBlocker=when{
+                     usageAllowed:Boolean=true,requireMobile:Boolean=true,vpnOrProxy:Boolean=false):RoutingBlocker=when{
             !enabled->DISABLED
+            vpnOrProxy->VPN_OR_PROXY
             powerSave->BATTERY_SAVER
             severeThermal->THERMAL
             !communicationClear->COMMUNICATION

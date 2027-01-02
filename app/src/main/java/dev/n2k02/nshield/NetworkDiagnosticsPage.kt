@@ -57,6 +57,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
                     ShizukuDiagnosticRow(when(name){"NETWORK_FACTORY"->"Network factory";"MANAGE_TEST_NETWORKS"->"Test networks";else->"App-specific network"},when(grant){true->"GRANTED";false->"DENIED";null->"UNKNOWN"},grant==true)
                 }
                 Text("MPTCP: "+multipath,style=MaterialTheme.typography.bodySmall)
+                Text("No VPN or tunnel. Android routes third-party apps per UID; supported N2K02 apps can independently use NetworkCore request-level acceleration. A single third-party stream is not bonded.",style=MaterialTheme.typography.bodySmall)
                 Text("Test-network or socket access does not establish a virtual default Wi-Fi or a bonded connection.",style=MaterialTheme.typography.bodySmall)
             }
         }
