@@ -169,13 +169,13 @@ class SystemRouting(private val context:Context) {
             val planningFixed=fixed.intersect(planningUids).toIntArray()
             val directional=directions!=null&&wifiUp>0&&mobileUp>0
             val resultIds=when{
-                uidList.size<2->intArrayOf()
                 directional->{
                     val all=byUid.keys.toIntArray()
                     NativeCore.distributeDirectionalProtected(all,all.map{directions!!.download[it]?:0L}.toLongArray(),
                         all.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),protectedDefault.toIntArray(),
                         wifiWeight,wifiUp,mobileWeight,mobileUp)
                 }
+                uidList.size<2->intArrayOf()
                 demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),planningFixed,wifiWeight,mobileWeight)
                 else->NativeCore.distribute(uidList,planningFixed,wifiWeight,mobileWeight)
             }
