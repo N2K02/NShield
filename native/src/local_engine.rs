@@ -79,6 +79,7 @@ pub enum Plan{
     Count(Vec<i32>,Vec<i32>,u32,u32),
     Weighted(Vec<i32>,Vec<i64>,Vec<i32>,u32,u32),
     Directional(Vec<i32>,Vec<i64>,Vec<i64>,Vec<i32>,[u32;4]),
+    DirectionalProtected(Vec<i32>,Vec<i64>,Vec<i64>,Vec<i32>,Vec<i32>,[u32;4]),
     Live(Vec<i32>,Vec<i64>,Vec<i64>,Vec<i32>,Vec<i32>,[u32;4]),
 }
 impl Plan{
@@ -87,6 +88,7 @@ impl Plan{
             Self::Count(ids,fixed,w,m)=>crate::distribution::plan(ids,&fixed,w,m),
             Self::Weighted(ids,weights,fixed,w,m)=>crate::adaptive::plan(&ids,&weights,&fixed,w,m),
             Self::Directional(ids,rx,tx,fixed,c)=>crate::adaptive::directional(&ids,&rx,&tx,&fixed,c[0],c[1],c[2],c[3]),
+            Self::DirectionalProtected(ids,rx,tx,fixed,protected,c)=>crate::adaptive::directional_protected(&ids,&rx,&tx,&fixed,&protected,c),
             Self::Live(ids,rx,tx,mobile,locked,c)=>vec![crate::live_allocation::choose(&ids,&rx,&tx,&mobile,&locked,c)],
         }
     }

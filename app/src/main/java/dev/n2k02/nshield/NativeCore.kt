@@ -17,6 +17,7 @@ object NativeCore {
     @JvmStatic external fun wifiWorkers(solo:Long,parallel:Long,overlap:Long,allowed:Boolean):Int
     @JvmStatic external fun liveMove(uids:IntArray,down:LongArray,up:LongArray,current:IntArray,locked:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):Int
     @JvmStatic external fun distributeDirectional(uids:IntArray,down:LongArray,up:LongArray,existing:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
+    @JvmStatic external fun distributeDirectionalProtected(uids:IntArray,down:LongArray,up:LongArray,existing:IntArray,protected:IntArray,wifiDown:Int,wifiUp:Int,mobileDown:Int,mobileUp:Int):IntArray?
     @JvmStatic external fun distributeWeighted(uids:IntArray,weights:LongArray,existing:IntArray,wifiKbps:Int,cellKbps:Int):IntArray?
     @JvmStatic external fun parallelPayloads(wifiKbps:Int,mobileKbps:Int,totalBytes:Int):IntArray?
     @JvmStatic external fun calibratedWeights(wifiSolo:Int,mobileSolo:Int,wifiParallel:Int,mobileParallel:Int):IntArray?

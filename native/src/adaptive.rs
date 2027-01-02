@@ -121,6 +121,16 @@ mod tests{
 // f64 safely represents the bounded nonnegative weights and avoids integer
 // overflow when capacities and demand are large. Stable UID tie-breaks.
 pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u32,md:u32,mu:u32)->Vec<i32>{
+    directional_impl(ids,down,up,existing,&[],[wd,wu,md,mu],true)
+}
+
+/// Protected default UIDs still consume Wi-Fi capacity. They participate in
+/// predicted load, but may never be selected or used as exploration targets.
+pub fn directional_protected(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],protected:&[i32],capacity:[u32;4])->Vec<i32>{
+    directional_impl(ids,down,up,existing,protected,capacity,false)
+}
+fn directional_impl(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],protected:&[i32],capacity:[u32;4],legacy:bool)->Vec<i32>{
+    let [wd,wu,md,mu]=capacity;
     if ids.len()!=down.len()||ids.len()!=up.len()||ids.len()>10000{return Vec::new();}
     if wd==0||wu==0||md==0||mu==0{return Vec::new();}
     let mut d=BTreeMap::<i32,[f64;2]>::new();
@@ -133,10 +143,13 @@ pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u3
     }
     let n=d.len();if n<2{return Vec::new();}
     let fixed:BTreeSet<i32>=existing.iter().copied().filter(|u|d.contains_key(u)).collect();
-    if fixed.len()>=n{return Vec::new();}
+    let blocked:BTreeSet<i32>=protected.iter().copied().collect();
+    if fixed.len()>=n||blocked.iter().any(|u|!d.contains_key(u)||fixed.contains(u)){return Vec::new();}
     let sum=|items:&BTreeMap<i32,[f64;2]>|items.values().fold([0.0,0.0],|a,v|[a[0]+v[0],a[1]+v[1]]);
     let observed=sum(&d);
-    for v in d.values_mut(){for i in 0..2{v[i]=v[i].max(observed[i]/(4.0*n as f64));}}
+    for (uid,v) in d.iter_mut(){
+        if !blocked.contains(uid){for i in 0..2{v[i]=v[i].max(observed[i]/(4.0*n as f64));}}
+    }
     let total=sum(&d);
     let cost=|c:[f64;2]|((total[0]-c[0]).max(0.0)/wd as f64)
         .max((total[1]-c[1]).max(0.0)/wu as f64)
@@ -145,7 +158,7 @@ pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u3
     let sub=|a:[f64;2],b:[f64;2]|[(a[0]-b[0]).max(0.0),(a[1]-b[1]).max(0.0)];
     let mut selected=fixed.clone();
     let mut load=fixed.iter().fold([0.0,0.0],|a,u|add(a,d[u]));
-    let mut ordered=d.keys().copied().filter(|u|!fixed.contains(u)).collect::<Vec<_>>();
+    let mut ordered=d.keys().copied().filter(|u|!fixed.contains(u)&&!blocked.contains(u)).collect::<Vec<_>>();
     let rank=|v:[f64;2]|(v[0]/(wd.min(md) as f64)).max(v[1]/(wu.min(mu) as f64));
     ordered.sort_unstable_by(|a,b|rank(d[b]).total_cmp(&rank(d[a])).then_with(||a.cmp(b)));
     for &id in &ordered{
@@ -153,7 +166,7 @@ pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u3
             load=add(load,d[&id]);selected.insert(id);
         }
     }
-    if selected.is_empty(){
+    if legacy&&selected.is_empty(){
         if let Some(&id)=ordered.iter().min_by(|a,b|cost(d[*a]).total_cmp(&cost(d[*b])).then(a.cmp(b))){
             selected.insert(id);load=d[&id];
         }
@@ -163,7 +176,7 @@ pub fn directional(ids:&[i32],down:&[i64],up:&[i64],existing:&[i32],wd:u32,wu:u3
         let mut best=cost(load);let mut change=None;
         let mut consider=|remove:Option<i32>,insert:Option<i32>|{
             let count=selected.len()-usize::from(remove.is_some())+usize::from(insert.is_some());
-            if count==0||count>=n{return;}
+            if (legacy&&count==0)||count>=n{return;}
             let next=add(sub(load,remove.map(|u|d[&u]).unwrap_or([0.0,0.0])),insert.map(|u|d[&u]).unwrap_or([0.0,0.0]));
             let c=cost(next);
             if c+best.abs()*1e-12<best{best=c;change=Some((remove,insert,next));}
@@ -200,5 +213,26 @@ mod directional_tests{
         assert!(!p.is_empty()&&p.len()<3);
         assert_eq!(p,directional(&ids,&v,&v,&[],u32::MAX,1,1,u32::MAX));
         assert!(directional(&ids,&v,&v,&[],0,1,1,1).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod protected_directional_tests{
+    use super::*;
+    #[test]fn protected_playback_is_counted_but_never_moved(){
+        let ids=[10001,10002,10003];
+        // Foreground video is 80% of demand and must remain on Wi-Fi.
+        let p=directional_protected(&ids,&[8000,1500,500],&[0;3],&[],&[10001],[100,100,25,25]);
+        assert_eq!(p,vec![10002,10003]);
+    }
+    #[test]fn no_forced_mobile_when_offload_worsens_completion(){
+        let p=directional_protected(&[10001,10002],&[1000,1000],&[0;2],&[],&[10001],[100,100,1,1]);
+        assert!(p.is_empty());
+    }
+    #[test]fn preserves_fixed_and_rejects_conflicting_protection(){
+        let ids=[10001,10002,10003];
+        let p=directional_protected(&ids,&[8000,1500,500],&[0;3],&[10002],&[10001],[100,100,25,25]);
+        assert!(!p.contains(&10001)&&!p.contains(&10002));
+        assert!(directional_protected(&ids,&[8000,1500,500],&[0;3],&[10002],&[10002],[100,100,25,25]).is_empty());
     }
 }

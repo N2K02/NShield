@@ -93,6 +93,24 @@ pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeDirectional(e
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_distributeDirectionalProtected(env:JNIEnv,_:JClass,uids:jni::objects::JIntArray,down:jni::objects::JLongArray,up:jni::objects::JLongArray,existing:jni::objects::JIntArray,protected:jni::objects::JIntArray,wd:i32,wu:i32,md:i32,mu:i32)->jni::sys::jintArray{
+    fn ints(e:&JNIEnv,a:&jni::objects::JIntArray)->Option<Vec<i32>>{
+        let n=e.get_array_length(a).ok()?;if !(0..=10000).contains(&n){return None;}
+        let mut v=vec![0;n as usize];e.get_int_array_region(a,0,&mut v).ok()?;Some(v)
+    }
+    let Some(ids)=ints(&env,&uids)else{return null_mut()};
+    let Some(fixed)=ints(&env,&existing)else{return null_mut()};
+    let Some(locked)=ints(&env,&protected)else{return null_mut()};
+    let n=ids.len();if env.get_array_length(&down).ok()!=Some(n as i32)||env.get_array_length(&up).ok()!=Some(n as i32){return null_mut();}
+    let mut rx=vec![0i64;n];let mut tx=vec![0i64;n];
+    if env.get_long_array_region(&down,0,&mut rx).is_err()||env.get_long_array_region(&up,0,&mut tx).is_err(){return null_mut();}
+    let Some(result)=local_engine::plan(local_engine::Plan::DirectionalProtected(ids,rx,tx,fixed,locked,[wd.max(0) as u32,wu.max(0) as u32,md.max(0) as u32,mu.max(0) as u32]))else{return null_mut()};
+    let Ok(out)=env.new_int_array(result.len() as i32)else{return null_mut()};
+    if env.set_int_array_region(&out,0,&result).is_err(){return null_mut();}
+    out.into_raw()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_startPlanningWorker(_:JNIEnv,_:JClass)->jni::sys::jboolean{let ok=local_engine::start();if ok{demand_session::start()}ok as u8}
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_nshield_NativeCore_stopPlanningWorker(_:JNIEnv,_:JClass){demand_session::stop();local_engine::stop();}

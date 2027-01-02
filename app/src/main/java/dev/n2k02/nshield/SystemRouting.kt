@@ -149,28 +149,37 @@ class SystemRouting(private val context:Context) {
             if(fixed.size==byUid.size)return@synchronized "All eligible apps already prefer cellular; NShield will not overwrite existing preferences."
             val directions=UsageDemand.read(context,byUid.keys)
             val demand=directions?.totals()
-            val calibrated=ParallelLinkProbe.recent(defaultBefore,mobileNetwork)?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
+            val calibration=ParallelLinkProbe.recent(defaultBefore,mobileNetwork)?.takeIf{
+                android.os.SystemClock.elapsedRealtime()-it.measuredAt in 0..180_000
+            }
+            val calibrated=calibration?.weights()?.takeIf{it.size==2&&it.all{v->v>0}}
+            val calibratedUp=calibration?.uploadRates()
             val estimate=calibrated?.let{AdaptiveCapacity.Estimate(it[0],it[1])}
                 ?:AdaptiveCapacity.estimate(active.linkDownstreamBandwidthKbps,cell,ShieldState.wifiHealth.value?.httpsMs,ShieldState.mobileHealth.value?.httpsMs)
             ShieldState.log("Capacity source: "+if(calibrated!=null)"recent parallel transfer calibration" else "Android link estimates")
             ShieldState.log("System planner: Wi-Fi estimate="+active.linkDownstreamBandwidthKbps+" mobile estimate="+cell+" weights="+estimate.wifi+"/"+estimate.mobile+" usage="+(demand!=null))
-            val baseWeights=intArrayOf(estimate.wifi,active.linkUpstreamBandwidthKbps.coerceAtLeast(0),estimate.mobile,cellCaps.linkUpstreamBandwidthKbps.coerceAtLeast(0))
+            val baseWeights=intArrayOf(estimate.wifi,calibratedUp?.get(0)?:active.linkUpstreamBandwidthKbps.coerceAtLeast(0),estimate.mobile,calibratedUp?.get(1)?:cellCaps.linkUpstreamBandwidthKbps.coerceAtLeast(0))
             val weights=NativeCore.localWeights(defaultBefore?.networkHandle?:0L,mobileNetwork?.networkHandle?:0L,
                 android.os.SystemClock.elapsedRealtime(),baseWeights[0],baseWeights[1],baseWeights[2],baseWeights[3])
                 ?.takeIf{it.size==4&&it[0]>0&&it[2]>0&&it.all{v->v>=0}}?:baseWeights
-            val wifiWeight=weights[0];val wifiUp=weights[1];val mobileWeight=weights[2];val mobileUp=weights[3]
+            val wifiWeight=calibrated?.get(0)?:weights[0];val wifiUp=weights[1]
+            val mobileWeight=calibrated?.get(1)?:weights[2];val mobileUp=weights[3]
             ShieldState.log("Rust local policy: down="+wifiWeight+"/"+mobileWeight+" up="+wifiUp+"/"+mobileUp+" learned="+(!weights.contentEquals(baseWeights))+" history="+(demand!=null))
             val uidList=planningUids.toIntArray()
             val planningFixed=fixed.intersect(planningUids).toIntArray()
             val directional=directions!=null&&wifiUp>0&&mobileUp>0
             val resultIds=when{
                 uidList.size<2->intArrayOf()
-                directional->NativeCore.distributeDirectional(uidList,uidList.map{directions!!.download[it]?:0L}.toLongArray(),
-                    uidList.map{directions!!.upload[it]?:0L}.toLongArray(),planningFixed,wifiWeight,wifiUp,mobileWeight,mobileUp)
+                directional->{
+                    val all=byUid.keys.toIntArray()
+                    NativeCore.distributeDirectionalProtected(all,all.map{directions!!.download[it]?:0L}.toLongArray(),
+                        all.map{directions!!.upload[it]?:0L}.toLongArray(),fixed.toIntArray(),protectedDefault.toIntArray(),
+                        wifiWeight,wifiUp,mobileWeight,mobileUp)
+                }
                 demand!=null->NativeCore.distributeWeighted(uidList,uidList.map{demand[it]?:0L}.toLongArray(),planningFixed,wifiWeight,mobileWeight)
                 else->NativeCore.distribute(uidList,planningFixed,wifiWeight,mobileWeight)
             }
-            ShieldState.log("Allocation model: "+(if(directional)"directional" else "aggregate")+" upload estimates="+wifiUp+"/"+mobileUp)
+            ShieldState.log("Allocation model: "+(if(directional)"directional including protected default demand" else "aggregate")+" upload estimates="+wifiUp+"/"+mobileUp)
             val ids=resultIds?.toSet()?:return@synchronized "Native planner failed."
             if(ids.isEmpty()){
                 if(fixed.isEmpty()||fixed.size>=byUid.size||before==null)return@synchronized when{
