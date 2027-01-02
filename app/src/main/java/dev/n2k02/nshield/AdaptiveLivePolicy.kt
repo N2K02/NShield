@@ -63,10 +63,15 @@ internal object AdaptiveLivePolicy{
     }.getOrDefault(RoutingBlocker.UNKNOWN)
     fun evidence(wifi:Network,mobile:Network,epoch:Long,now:Long):LongArray?{
         val floor=try{NativeCore.measuredCapacity(wifi.networkHandle,mobile.networkHandle,now)}catch(_:LinkageError){null}
-            ?.takeIf{it.size==4&&it.all{n->n>=0}}?:return null
+            ?.takeIf{it.size==4&&it.all{n->n>=0}}?:IntArray(4)
         val calibration=ParallelLinkProbe.recent(wifi,mobile)?.takeIf{now>=it.measuredAt&&now-it.measuredAt<=180_000}
-            ?.weights()?.takeIf{it.size==2&&it.all{n->n>0}}
-        if(calibration!=null){floor[0]=maxOf(floor[0],calibration[0]);floor[2]=maxOf(floor[2],calibration[1])}
+        // Actual measured parallel download goodput and acknowledged upload
+        // goodput, not Android advertised rates or fabricated upload estimates.
+        if(calibration!=null){
+            floor[0]=maxOf(floor[0],calibration.parallel.wifi.kbps)
+            floor[2]=maxOf(floor[2],calibration.parallel.mobile.kbps)
+            calibration.uploadRates()?.let{floor[1]=maxOf(floor[1],it[0]);floor[3]=maxOf(floor[3],it[1])}
+        }
         return LongArray(18).also{out->for(i in 0..1){val o=i*9
             out[o]=now;out[o+1]=epoch;out[o+2]=floor[i*2].toLong();out[o+3]=floor[i*2+1].toLong()
             out[o+7]=if(floor[i*2]>0&&floor[i*2+1]>0)1 else 0

@@ -18,6 +18,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
     val context=LocalContext.current
     val active by ShieldState.nativeActive.collectAsState()
     val devicePolicy by AdaptiveLivePolicy.policySnapshot.collectAsState()
+    val autoCalibration by ParallelLinkProbe.automaticStatus.collectAsState()
     val singleLink by ShieldState.singleLink.collectAsState()
     val mobileOnly=singleLink==SingleLink.MOBILE
     val linkLabel=if(mobileOnly)"Mobile data" else "Wi-Fi"
@@ -86,14 +87,15 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
             }
         }else Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)){
             Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Text("Parallel link calibration",style=MaterialTheme.typography.titleMedium)
-                Text("Compare independent downloads, then split a parallel test according to measured speeds. Uses Cloudflare, about 8 MiB total (up to 5.75 MiB mobile) plus overhead. Recent results inform the next Start; active routes are unchanged.",style=MaterialTheme.typography.bodySmall)
+                Text("Automatic link calibration",style=MaterialTheme.typography.titleMedium)
+                Text(autoCalibration,style=MaterialTheme.typography.bodyMedium)
+                Text("The adaptive engine requests calibration only when measured directional capacity is missing and routing, device policy and both links are verified. Up to 4 automatic attempts per 24 hours, at least 15 minutes apart; about 8.5 MiB payload each, up to 6 MiB mobile plus overhead. Manual test remains available.",style=MaterialTheme.typography.bodySmall)
                 FilledTonalButton(enabled=active&&wifiReady&&mobileReady&&!testing&&!busy,onClick={
                     testing=true;result=null;testMessage=""
                     scope.launch{
                         try{
                             result=ParallelLinkProbe.run(context.applicationContext)
-                            testMessage=if(result==null)"Test incomplete — keep both networks connected and retry." else "Calibration measured. Applies on next Start if the same networks remain available."
+                            testMessage=if(result==null)"Test incomplete — keep both networks connected and retry." else "Calibration measured. The adaptive engine can use recent evidence on the same networks."
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){testMessage="Calibration failed."}
                         finally{testing=false}
@@ -109,6 +111,7 @@ internal fun NetworkDiagnosticsPage(state:PrivilegeState?,busy:Boolean){
                     val best=maxOf(r.wifiSolo.kbps,r.mobileSolo.kbps)
                     val gain=if(best>0)(r.parallel.combinedKbps.toDouble()/best-1)*100 else 0.0
                     Text(String.format(java.util.Locale.ROOT,"Measured change vs fastest solo link: %+.1f%%",gain),style=MaterialTheme.typography.bodyMedium)
+                    r.uploadRates()?.let{rates->Text("Acknowledged upload: Wi-Fi "+rate(rates[0])+" / mobile "+rate(rates[1]))}
                     Text("Overlapping read windows: "+r.parallel.overlapMs+" ms. Independent HTTPS transfers, not proof of single-app bonding.",style=MaterialTheme.typography.bodySmall)
                 }
                 if(testMessage.isNotEmpty())Text(testMessage,style=MaterialTheme.typography.bodySmall)

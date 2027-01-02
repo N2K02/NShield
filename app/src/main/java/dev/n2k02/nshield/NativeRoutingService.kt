@@ -16,8 +16,8 @@ class NativeRoutingService:Service(){
     private val handler=Handler(Looper.getMainLooper())
     private val cm get()=getSystemService(ConnectivityManager::class.java)
     private data class Link(val network:Network,val caps:NetworkCapabilities?=null,val iface:String?=null,val blocked:Boolean=true)
-    private var wifi:Link?=null
-    private var mobile:Link?=null
+    @Volatile private var wifi:Link?=null
+    @Volatile private var mobile:Link?=null
     private val leases=mutableListOf<ConnectivityManager.NetworkCallback>()
     private var job:Job?=null
     private var alive=false
@@ -245,6 +245,7 @@ class NativeRoutingService:Service(){
             var nextSummary=0L
             var nextMemory=SystemClock.elapsedRealtime()+30_000
             val allocation=AllocationCycle(wifiBefore,mobileBefore)
+            var probeGeneration=ParallelLinkProbe.trafficGeneration()
             var pairedIntervals=0L
             var observedIntervals=0L
             var lastCpu=android.os.Process.getElapsedCpuTime()
@@ -308,9 +309,14 @@ class NativeRoutingService:Service(){
                 val allocated=allocation.evaluate(w,m,now,interactive,both,failedChecks==0&&failedAudits==0,
                     audit.result==RoutingAuditResult.CELLULAR,excluded)
                 if(allocated!=null){expected=allocated.first;audit=allocated.second;nextAudit=SystemClock.elapsedRealtime()+180_000}
+                val beforeSample=ParallelLinkProbe.trafficGeneration()
                 val samples=withContext(Dispatchers.IO){sample(w) to sample(m)}
-                val wt=wm.sample(samples.first);val mt=mm.sample(samples.second)
-                val paired=evidence.sample(if(both)samples.first else null,if(both)samples.second else null)
+                val afterSample=ParallelLinkProbe.trafficGeneration()
+                val probeContaminated=beforeSample!=probeGeneration||afterSample!=beforeSample||afterSample%2L!=0L
+                probeGeneration=afterSample
+                if(probeContaminated){wm.sample(null);mm.sample(null);evidence.sample(null,null);trafficWindow.take();pairedIntervals=0;observedIntervals=0;allocation.invalidateObservation()}
+                val wt=wm.sample(if(probeContaminated)null else samples.first);val mt=mm.sample(if(probeContaminated)null else samples.second)
+                val paired=evidence.sample(if(both&&!probeContaminated)samples.first else null,if(both&&!probeContaminated)samples.second else null)
                 if(paired!=null){
                     observedIntervals++;if(paired.bothObserved)pairedIntervals++;trafficWindow.record(paired)
                     if(both&&w!=null&&m!=null&&audit.result==RoutingAuditResult.CELLULAR&&failedChecks==0&&
@@ -389,6 +395,19 @@ class NativeRoutingService:Service(){
             latest=demand;observation=TrafficAuditWindow();invalidObservation=false
             ShieldState.allocationStatus.value=if(demand==null)meter.status else if(at<nextMove)"Allocation cooldown" else meter.status
             if(demand==null||at<nextMove)return null
+            // The Rust adaptive allocator requires both directional capacities.
+            // Probe only when demand is available and passive evidence is insufficient.
+            val capacity=AdaptiveLivePolicy.evidence(w.network,m.network,demand.epoch,at)
+            val missing=capacity==null||capacity[7]!=1L||capacity[16]!=1L
+            if(missing&&AutoCalibrationBudget.needsCalibration(at,nextMove,interactive,healthy,audited)){
+                val result=ParallelLinkProbe.run(this@NativeRoutingService,automatic=true,expectedWifi=w.network,expectedMobile=m.network,
+                    sessionAllowed={
+                        ShieldRun.enabled.value&&PrivilegeAudit.authorized()&&routing.permitted&&
+                        valid(wifi)?.network==w.network&&valid(mobile)?.network==m.network&&
+                        ShieldState.wifiHealth.value?.reachable==true&&ShieldState.mobileHealth.value?.reachable==true
+                    })
+                if(result!=null)ShieldState.log("Auto calibration finished; rechecking allocation with fresh directional evidence")
+            }
             val foreground=withContext(Dispatchers.IO){UsageDemand.recentlyForeground(this@NativeRoutingService,snapshot.first,System.currentTimeMillis())}
             if(foreground==null){ShieldState.allocationStatus.value="Waiting for foreground evidence";return null}
             if(valid(wifi)?.network!=w.network||valid(mobile)?.network!=m.network||!defaultWifi()){discard(SystemClock.elapsedRealtime());return null}
@@ -404,6 +423,7 @@ class NativeRoutingService:Service(){
             if(updated.result!=RoutingAuditResult.CELLULAR)error("Live allocation could not be verified; restoring original routing")
             return expected to updated
         }
+        fun invalidateObservation(){observation=TrafficAuditWindow();invalidObservation=true}
         fun observe(w:Link?,m:Link?,paired:PairedTraffic?,verified:Boolean){
             if(latest==null)return
             if(!verified||w==null||m==null||networks!=(w.network to m.network)||paired==null){invalidObservation=true;return}

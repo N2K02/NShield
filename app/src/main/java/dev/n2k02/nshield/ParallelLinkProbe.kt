@@ -20,7 +20,14 @@ internal data class ParallelReading(val wifi:TransferReading,val mobile:Transfer
     val overlapMs:Long get()=(minOf(wifi.readEndMs,mobile.readEndMs)-maxOf(wifi.readStartMs,mobile.readStartMs)).coerceAtLeast(0)
 }
 internal data class LinkCalibration(val wifiHandle:Long,val mobileHandle:Long,val measuredAt:Long,
-    val wifiSolo:TransferReading,val mobileSolo:TransferReading,val parallel:ParallelReading){
+    val wifiSolo:TransferReading,val mobileSolo:TransferReading,val parallel:ParallelReading,
+    val wifiUpload:TransferReading?=null,val mobileUpload:TransferReading?=null){
+    fun uploadRates():IntArray? {
+        val w=wifiUpload?:return null
+        val m=mobileUpload?:return null
+        if(listOf(w,m).any{it.bytes!=ParallelLinkProbe.UPLOAD_PAYLOAD||it.elapsedMs !in 1..15_000})return null
+        return intArrayOf(w.kbps,m.kbps).takeIf{it.all{v->v>0}}
+    }
     fun usable(wifi:Long,mobile:Long,now:Long):Boolean =
         wifi==wifiHandle&&mobile==mobileHandle&&wifi!=mobile&&now>=measuredAt&&now-measuredAt<=15*60_000L&&
             listOf(wifiSolo,mobileSolo).all{it.bytes==ParallelLinkProbe.PAYLOAD}&&
@@ -49,7 +56,23 @@ internal object WifiParallelPolicy{
 }
 internal object ParallelLinkProbe{
     const val PAYLOAD=2L*1024*1024
+    const val UPLOAD_PAYLOAD=256L*1024
     private val lock=Mutex()
+    private val generation=java.util.concurrent.atomic.AtomicLong(0)
+    fun trafficGeneration()=generation.get()
+    fun testing()=generation.get()%2L!=0L
+    val automaticStatus=kotlinx.coroutines.flow.MutableStateFlow("Waiting for capacity evidence")
+    private val budgetLock=Any()
+    private fun reserveAutomatic(c:Context):Boolean=synchronized(budgetLock){
+        val prefs=c.getSharedPreferences("automatic_calibration",Context.MODE_PRIVATE)
+        val now=System.currentTimeMillis()
+        val start=prefs.getLong("window",0L)
+        val count=prefs.getInt("attempts",0)
+        val last=prefs.getLong("last",0L)
+        val reservation=AutoCalibrationBudget.reserve(now,start,count,last)?:return@synchronized false
+        prefs.edit().putLong("window",reservation.start).putInt("attempts",reservation.count)
+            .putLong("last",now).commit()
+    }
     @Volatile private var last:LinkCalibration?=null
     fun recent(wifi:Network?,mobile:Network?):LinkCalibration?{
         if(wifi==null||mobile==null)return null
@@ -60,42 +83,70 @@ internal object ParallelLinkProbe{
     fun mobileNetwork(cm:ConnectivityManager):Network?=cm.allNetworks.mapNotNull{n->
         cm.getNetworkCapabilities(n)?.takeIf{valid(it,NetworkCapabilities.TRANSPORT_CELLULAR)}?.let{n to it.linkDownstreamBandwidthKbps}
     }.maxByOrNull{it.second}?.first
-    /** Explicit user-initiated test. No process-wide binding, no routing writes.
-     * Two solo 2 MiB transfers, then a capacity-weighted 4 MiB parallel test. */
-    suspend fun run(context:Context):LinkCalibration?{
+    /** Manual or engine-requested test, exact leased networks only for automatic.
+     * No process-wide binding or routing writes. Budget charged before sending.
+     * Two solo 2 MiB downloads, a 4 MiB parallel download and two 256 KiB uploads. */
+    suspend fun run(context:Context,automatic:Boolean=false,expectedWifi:Network?=null,expectedMobile:Network?=null,
+                    sessionAllowed:()->Boolean={true}):LinkCalibration?{
         if(!lock.tryLock())return null
+        generation.incrementAndGet()
         try{
             return withContext(Dispatchers.IO){
                 val cm=context.getSystemService(ConnectivityManager::class.java)
                 val w=cm.activeNetwork?.takeIf{valid(cm.getNetworkCapabilities(it),NetworkCapabilities.TRANSPORT_WIFI)}
                     ?:return@withContext null
-                val m=mobileNetwork(cm)?:return@withContext null
-                if(w==m)return@withContext null
-                fun unchanged()=cm.activeNetwork==w&&valid(cm.getNetworkCapabilities(w),NetworkCapabilities.TRANSPORT_WIFI)&&
-                    valid(cm.getNetworkCapabilities(m),NetworkCapabilities.TRANSPORT_CELLULAR)
-                val a=transfer(w)?:return@withContext null
+                val m=expectedMobile?:mobileNetwork(cm)?:return@withContext null
+                if(w==m||expectedWifi!=null&&w!=expectedWifi)return@withContext null
+                val power=context.getSystemService(PowerManager::class.java)?:return@withContext null
+                fun unchanged()=runCatching{
+                    sessionAllowed()&&ShieldState.nativeActive.value&&ShieldState.frameworkAudit.value==RoutingAuditResult.CELLULAR&&
+                    cm.activeNetwork==w&&valid(cm.getNetworkCapabilities(w),NetworkCapabilities.TRANSPORT_WIFI)&&
+                    valid(cm.getNetworkCapabilities(m),NetworkCapabilities.TRANSPORT_CELLULAR)&&
+                    AdaptiveLivePolicy.permitted(context,w,m)&&
+                    (!automatic||power.isInteractive&&power.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE)
+                }.getOrDefault(false)
+                if(!unchanged())return@withContext null
+                if(automatic){
+                    if(!reserveAutomatic(context)){
+                        automaticStatus.value="Automatic calibration cooling down or data budget reached"
+                        return@withContext null
+                    }
+                    automaticStatus.value="Automatically measuring both links"
+                    ShieldState.log("Auto calibration started: missing directional capacity; max 8.5 MiB payload")
+                }
+                val a=transfer(w,PAYLOAD,::unchanged)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
-                val b=transfer(m)?:return@withContext null
+                val b=transfer(m,PAYLOAD,::unchanged)?:return@withContext null
                 ensureActive();if(!unchanged())return@withContext null
                 val payload=NativeCore.parallelPayloads(a.kbps,b.kbps,(2*PAYLOAD).toInt())
                     ?.takeIf{it.size==2&&it.all{n->n>=262144}&&it.sumOf{n->n.toLong()}==2*PAYLOAD}?:return@withContext null
                 val start=SystemClock.elapsedRealtime()
                 val both=coroutineScope{
-                    val x=async{transfer(w,payload[0].toLong())}
-                    val y=async{transfer(m,payload[1].toLong())}
+                    val x=async{transfer(w,payload[0].toLong(),::unchanged)}
+                    val y=async{transfer(m,payload[1].toLong(),::unchanged)}
                     x.await() to y.await()
                 }
                 ensureActive()
                 val end=SystemClock.elapsedRealtime()
                 val pw=both.first?:return@withContext null;val pm=both.second?:return@withContext null
                 if(!unchanged())return@withContext null
-                val result=LinkCalibration(w.networkHandle,m.networkHandle,end,a,b,ParallelReading(pw,pm,(end-start).coerceAtLeast(1)))
-                if(!result.usable(w.networkHandle,m.networkHandle,end))return@withContext null
+                val upW=upload(w,::unchanged)
+                ensureActive();if(!unchanged())return@withContext null
+                val upM=upload(m,::unchanged)
+                ensureActive();if(!unchanged())return@withContext null
+                val measured=SystemClock.elapsedRealtime()
+                val result=LinkCalibration(w.networkHandle,m.networkHandle,measured,a,b,ParallelReading(pw,pm,(end-start).coerceAtLeast(1)),upW,upM)
+                if(!result.usable(w.networkHandle,m.networkHandle,measured))return@withContext null
                 last=result
+                if(automatic)automaticStatus.value=if(result.uploadRates()!=null)"Automatic directional calibration measured" else "Download calibration measured; upload evidence unavailable"
+                ShieldState.log("Calibration upload: Wi-Fi="+(upW?.kbps?:0)+" mobile="+(upM?.kbps?:0)+" kbps; own acknowledged HTTPS transfers")
                 ShieldState.log("Parallel calibration: solo Wi-Fi="+a.kbps+" mobile="+b.kbps+" kbps; parallel Wi-Fi="+pw.kbps+" mobile="+pm.kbps+" combined="+result.parallel.combinedKbps+" kbps overlapMs="+result.parallel.overlapMs)
                 result
             }
-        }finally{lock.unlock()}
+        }finally{
+            if(automatic&&automaticStatus.value=="Automatically measuring both links")automaticStatus.value="Calibration interrupted or incomplete; retry after cooldown"
+            generation.incrementAndGet();lock.unlock()
+        }
     }
     /** Explicit single-link comparison of equal payloads; 4 MiB total, no
      * background traffic, no process binding and no third-party app socket split.
@@ -150,6 +201,33 @@ internal object ParallelLinkProbe{
             // Resume a later eligible dual session only after this user test ends.
             if(ShieldRun.enabled.value)withContext(NonCancellable+Dispatchers.Main){ShieldRun.request(context)}
         }
+    }
+    /** End-to-end acknowledged POST goodput, not socket-buffer enqueue speed.
+     * Fixed small synthetic payload; no user data. */
+    private suspend fun upload(network:Network,allowed:()->Boolean):TransferReading?{
+        if(!allowed())return null
+        val start=SystemClock.elapsedRealtime()
+        val c=runCatching{network.openConnection(URL("https://speed.cloudflare.com/__up")) as HttpsURLConnection}.getOrNull()?:return null
+        return try{
+            c.instanceFollowRedirects=false;c.useCaches=false;c.connectTimeout=4000;c.readTimeout=2000
+            c.requestMethod="POST";c.doOutput=true;c.setFixedLengthStreamingMode(UPLOAD_PAYLOAD)
+            c.setRequestProperty("Content-Type","application/octet-stream");c.setRequestProperty("Connection","close")
+            val buffer=ByteArray(8192)
+            c.outputStream.use{out->
+                var sent=0L
+                while(sent<UPLOAD_PAYLOAD){
+                    currentCoroutineContext().ensureActive()
+                    if(!allowed()||SystemClock.elapsedRealtime()-start>15_000)return null
+                    val len=minOf(buffer.size.toLong(),UPLOAD_PAYLOAD-sent).toInt()
+                    out.write(buffer,0,len);sent+=len
+                }
+            }
+            if(c.responseCode !in 200..299||!allowed())return null
+            val elapsed=SystemClock.elapsedRealtime()-start
+            if(elapsed !in 1..15_000)null else TransferReading(UPLOAD_PAYLOAD,elapsed)
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){null}
+        finally{runCatching{c.disconnect()}}
     }
     private suspend fun transfer(network:Network,bytes:Long=PAYLOAD,allowed:()->Boolean={true}):TransferReading?{
         if(!allowed())return null
